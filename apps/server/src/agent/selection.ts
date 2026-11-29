@@ -110,8 +110,8 @@ export async function processSelection(job: JobRow): Promise<void> {
     tools: [],
     maxTurns: 1,
     context: { documentId },
-    verify: async ({ agent }) => {
-      const text = extractAssistantText(agent.state.messages);
+    verify: async ({ messages }) => {
+      const text = extractAssistantText(messages);
 
       const drafts = parseSelectionCards(text);
       if (drafts.length < SELECTION_MIN_CARDS) {

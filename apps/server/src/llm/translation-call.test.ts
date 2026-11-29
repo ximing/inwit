@@ -1,7 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TranslationModelSnapshot } from '@inwit/dto';
-const state = vi.hoisted(() => ({ complete: vi.fn(), resolve: vi.fn() }));
-vi.mock('./pi.js', () => ({ resolvedOf: state.resolve }));
+const state = vi.hoisted(() => ({
+  generate: vi.fn(),
+  resolve: vi.fn(),
+  limits: { maxOutputTokens: 100, contextWindow: 10_000 },
+}));
+vi.mock('../net/pinned-fetch.js', () => ({
+  pinnedFetch: async (input: string | URL, init: RequestInit | undefined, options?: { onDispatch?: () => void }) => {
+    options?.onDispatch?.();
+    return globalThis.fetch(input, init);
+  },
+}));
+vi.mock('./models.js', () => ({
+  resolvedOf: (...args: unknown[]) => state.resolve(...args),
+}));
 import { completeTranslation } from './translation-call.js';
 import { mergeProviderUsage, UNKNOWN_TRANSLATION_USAGE } from './translation-call-logic.js';
 const model: TranslationModelSnapshot = {
@@ -13,11 +25,20 @@ const model: TranslationModelSnapshot = {
 };
 beforeEach(() => {
   vi.restoreAllMocks();
-  state.complete.mockReset();
-  state.resolve.mockReset().mockResolvedValue({
-    model: { maxTokens: 100, contextWindow: 10000 },
-    models: { completeSimple: state.complete },
-  });
+  state.generate.mockReset();
+  state.limits = { maxOutputTokens: 100, contextWindow: 10_000 };
+  state.resolve.mockReset().mockImplementation(async (...args: unknown[]) => ({
+    limits: state.limits,
+    provider: 'openai',
+    modelId: 'test',
+    apiKey: 'secret',
+    bound: {
+      generate: (input: unknown) => state.generate(input, args[6]),
+      stream: async function* (input: unknown) {
+        yield { type: 'response.completed', response: await state.generate(input, args[6]) };
+      },
+    },
+  }));
 });
 describe('raw provider translation usage', () => {
   it('does not invent zeroes for missing usage or missing counters', () => {
@@ -41,10 +62,11 @@ describe('raw provider translation usage', () => {
     });
   });
   it('never trusts the SDK synthesized zero usage', async () => {
-    state.complete.mockResolvedValue({
-      content: [{ type: 'text', text: '译文' }],
-      stopReason: 'stop',
-      usage: { input: 0, output: 0, totalTokens: 0 },
+    state.generate.mockResolvedValue({
+      text: '译文',
+      finishReason: 'stop',
+      reasoningText: '',
+      toolCalls: [],
     });
     expect(await completeTranslation(model, 'secret', 'source')).toMatchObject({
       status: 'succeeded',
@@ -64,9 +86,9 @@ describe('raw provider translation usage', () => {
           ),
         ),
     );
-    state.complete.mockImplementation(async (_m, _c, options) => {
-      await (await options.fetch('https://example.com')).text();
-      return { content: [], stopReason: 'length' };
+    state.generate.mockImplementation(async (_input: unknown, fetchImpl: typeof fetch) => {
+      await (await fetchImpl('https://example.com')).text();
+      return { text: 'partial', finishReason: 'length', reasoningText: '', toolCalls: [] };
     });
     expect(await completeTranslation(model, 'secret', 'source')).toMatchObject({
       status: 'failed',
@@ -81,11 +103,14 @@ describe('raw provider translation usage', () => {
   it('blocks SDK automatic HTTP retries and treats outcome as unknown', async () => {
     const fetch = vi.fn().mockRejectedValue(new Error('network secret source'));
     vi.stubGlobal('fetch', fetch);
-    state.complete.mockImplementation(async (_m, _c, options) => {
+    state.generate.mockImplementation(async (_input: unknown, fetchImpl: typeof fetch) => {
       try {
-        await options.fetch('https://example.com');
-      } catch {}
-      await options.fetch('https://example.com');
+        await fetchImpl('https://example.com');
+      } catch {
+        /* The first attempt reached the network. */
+      }
+      await fetchImpl('https://example.com');
+      return { text: '', finishReason: 'stop', reasoningText: '', toolCalls: [] };
     });
     const result = await completeTranslation(model, 'secret', 'source');
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -94,30 +119,25 @@ describe('raw provider translation usage', () => {
     vi.unstubAllGlobals();
   });
   it('bounds output by available context and drops optional context instead of reducing it', async () => {
-    state.resolve.mockResolvedValue({
-      model: { maxTokens: 10000, contextWindow: 10000 },
-      models: { completeSimple: state.complete },
-    });
-    state.complete.mockImplementation(async (_model, context, options) => {
-      expect(options.maxTokens).toBeGreaterThan(8192);
-      expect(options.maxTokens).toBeLessThan(10000);
-      expect(JSON.parse(context.messages[0].content).context).toBe('');
-      return { content: [{ type: 'text', text: '译文' }], stopReason: 'stop' };
+    state.limits = { maxOutputTokens: 10_000, contextWindow: 10_000 };
+    state.generate.mockImplementation(async (input: { messages: { content: string }[]; maxOutputTokens?: number }) => {
+      expect(input.maxOutputTokens).toBeGreaterThan(8192);
+      expect(input.maxOutputTokens).toBeLessThan(10_000);
+      const user = input.messages[input.messages.length - 1]!;
+      expect(JSON.parse(user.content).context).toBe('');
+      return { text: '译文', finishReason: 'stop', reasoningText: '', toolCalls: [] };
     });
     expect(
       await completeTranslation(model, 'secret', 'short source', 'neighbor'.repeat(100)),
     ).toMatchObject({ status: 'succeeded' });
   });
   it('accounts for JSON escapes before accepting input', async () => {
-    state.resolve.mockResolvedValue({
-      model: { maxTokens: 8192, contextWindow: 1000 },
-      models: { completeSimple: state.complete },
-    });
+    state.limits = { maxOutputTokens: 8192, contextWindow: 1000 };
     expect(await completeTranslation(model, 'secret', '\u0000'.repeat(500))).toMatchObject({
       status: 'failed',
       errorCode: 'PDF_TRANSLATION_CONTEXT_TOO_LARGE',
     });
-    expect(state.complete).not.toHaveBeenCalled();
+    expect(state.generate).not.toHaveBeenCalled();
   });
   it('rejects over-capacity input before any HTTP request', async () => {
     const result = await completeTranslation(model, 'secret', 'x'.repeat(50000));
@@ -125,6 +145,6 @@ describe('raw provider translation usage', () => {
       status: 'failed',
       errorCode: 'PDF_TRANSLATION_CONTEXT_TOO_LARGE',
     });
-    expect(state.complete).not.toHaveBeenCalled();
+    expect(state.generate).not.toHaveBeenCalled();
   });
 });

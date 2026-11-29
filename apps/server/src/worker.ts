@@ -1,4 +1,5 @@
 import { pruneAgentLogs } from './agent/audit-log.js';
+import { closeRuntime, initializeRuntime } from './agent/runtime-host.js';
 import {
   scanAndEnqueueWeeklyReports,
   weeklyScanEnabled,
@@ -161,6 +162,7 @@ const memoryIndexRepair = setInterval(() => {
   track(repairMemoryIndex);
 }, MEMORY_INDEX_REPAIR_MS);
 
+await initializeRuntime('inwit-worker');
 logger.info('worker started', {
   pollMs: config.WORKER_POLL_MS,
   claimLimit: config.WORKER_CLAIM_LIMIT,
@@ -185,6 +187,9 @@ function shutdown(sig: string): void {
   void (async () => {
     await drainJobs();
     await Promise.allSettled([...inFlight]);
+    // closeRuntime drains in-flight tool, model, and audit work, flushes both
+    // channels for up to 3s, then closes the connector and the runtime.
+    await closeRuntime();
     await pool.end();
   })().then(
     () => process.exit(0),

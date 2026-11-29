@@ -30,7 +30,7 @@ describe('summarizeAssistantTurn', () => {
         stopReason: 'length',
         rawStopReason: 'length',
         usage: {
-          input: 19000,
+          input: 20227,
           output: 8192,
           cacheRead: 1000,
           cacheWrite: 227,

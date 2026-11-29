@@ -1,5 +1,5 @@
-import { Type, type Static } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type, type Static } from '@sinclair/typebox';
+import { ToolFeedbackError, type InwitTool as AgentTool } from './tool-adapter.js';
 import type { MemoryContent } from '@inwit/dto';
 import { and, eq, gte, inArray, isNull, like, or, sql } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
@@ -407,12 +407,12 @@ export function analyzeWriteMemoryTool(
     parameters: analyzeWriteMemorySchema,
     execute: async (_id, params) => {
       if (params.cardIdA === params.cardIdB) {
-        throw new Error('cardIdA and cardIdB must be different');
+        throw new ToolFeedbackError('cardIdA and cardIdB must be different');
       }
       const owned = await loadOwnedCards(session.userId, [params.cardIdA, params.cardIdB]);
       const cardA = owned.find((row) => row.id === params.cardIdA);
       const cardB = owned.find((row) => row.id === params.cardIdB);
-      if (!cardA || !cardB) throw new Error('card not found');
+      if (!cardA || !cardB) throw new ToolFeedbackError('card not found');
       const documentId = session.digest.documentId || null;
       const now = new Date();
       const row = await upsertConfusableMemory(session, {
@@ -449,12 +449,12 @@ export function analyzeWriteDocumentTool(
     parameters: analyzeWriteDocumentSchema,
     execute: async (_id, params) => {
       if (params.cardIdA === params.cardIdB) {
-        throw new Error('cardIdA and cardIdB must be different');
+        throw new ToolFeedbackError('cardIdA and cardIdB must be different');
       }
       const owned = await loadOwnedCards(session.userId, [params.cardIdA, params.cardIdB]);
       const cardA = owned.find((row) => row.id === params.cardIdA);
       const cardB = owned.find((row) => row.id === params.cardIdB);
-      if (!cardA || !cardB) throw new Error('card not found');
+      if (!cardA || !cardB) throw new ToolFeedbackError('card not found');
 
       const key = confusableMemoryKey(cardA.id, cardB.id);
       const now = new Date();
@@ -587,10 +587,10 @@ export function analyzeWriteCardsTool(
     parameters: analyzeWriteCardsSchema,
     execute: async (id, params, signal, onUpdate) => {
       if (!session.digest.documentId) {
-        throw new Error('请先 write_document 再 write_cards');
+        throw new ToolFeedbackError('请先 write_document 再 write_cards');
       }
       if (session.skippedDocument && !session.wroteDocument) {
-        throw new Error('该混淆对 30 天内已有专题，不要再写卡');
+        throw new ToolFeedbackError('该混淆对 30 天内已有专题，不要再写卡');
       }
       if (session.digest.writtenCardIds.length > 0) {
         const payload = {
@@ -629,7 +629,7 @@ export function analyzeWriteQuestionsTool(
     parameters: analyzeWriteQuestionsSchema,
     execute: async (id, params, signal, onUpdate) => {
       if (!session.digest.writtenCardIds.includes(params.cardId)) {
-        throw new Error('只能给本轮 write_cards 写入的对比卡出题');
+        throw new ToolFeedbackError('只能给本轮 write_cards 写入的对比卡出题');
       }
       const result = await inner.execute(
         id,

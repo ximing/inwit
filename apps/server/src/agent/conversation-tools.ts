@@ -1,5 +1,5 @@
-import { Type } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type } from '@sinclair/typebox';
+import { ToolFeedbackError, type InwitTool as AgentTool } from './tool-adapter.js';
 import { DOCUMENT_TITLE_MAX, type ConversationAction } from '@inwit/dto';
 import { and, desc, eq, ilike, isNull } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
@@ -314,7 +314,7 @@ export function conversationWriteCardsTool(
     parameters: conversationWriteCardsSchema,
     execute: async (toolCallId, params) => {
       if (!session.allowCards) {
-        throw new Error('用户没有要求生成卡片');
+        throw new ToolFeedbackError('用户没有要求生成卡片');
       }
       const [row] = await getDb()
         .select({ id: documents.id, title: documents.title })
@@ -327,7 +327,7 @@ export function conversationWriteCardsTool(
           ),
         )
         .limit(1);
-      if (!row) throw new Error('找不到这篇文档');
+      if (!row) throw new ToolFeedbackError('找不到这篇文档');
       const base = writeCardsTool(digestSession(session, row.id));
       const result = await base.execute(toolCallId, { cards: params.cards });
       session.actions.push({

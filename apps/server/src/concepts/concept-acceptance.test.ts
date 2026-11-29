@@ -1,11 +1,10 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { Context } from '@earendil-works/pi-ai';
 import type { ConceptDraftRef } from '@inwit/dto';
 
-vi.mock('../llm/pi.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../llm/pi.js')>();
+vi.mock('../llm/models.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../llm/models.js')>();
   return {
     ...original,
     resolveModelFor: async () => fakeResolvedModel(currentScript),
@@ -54,8 +53,8 @@ function extractionScript(
   submitFor: (shardIndex: number, shardText: string) => Record<string, unknown>,
 ): FakeModelScript {
   let lastReadShard = 0;
-  return (context: Context) => {
-    const last = lastToolResult(context);
+  return (messages) => {
+    const last = lastToolResult(messages);
     if (!last) return { toolCalls: [{ name: 'read_next_shard', arguments: {} }] };
     if (last.name === 'read_next_shard') {
       const payload = last.payload as { done?: boolean; shardIndex?: number; text?: string };

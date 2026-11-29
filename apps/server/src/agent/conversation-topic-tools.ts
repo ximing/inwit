@@ -1,5 +1,5 @@
-import { Type } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type } from '@sinclair/typebox';
+import type { InwitTool as AgentTool } from './tool-adapter.js';
 import type { ConversationAction } from '@inwit/dto';
 import { and, desc, eq, ilike, isNull } from 'drizzle-orm';
 import { setCardMapNode } from '../cards/card.service.js';

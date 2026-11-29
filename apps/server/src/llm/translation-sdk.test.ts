@@ -12,6 +12,19 @@ const model: TranslationModelSnapshot = {
   configId: '00000000-0000-4000-8000-000000000001',
   credentialVersionId: '00000000-0000-4000-8000-000000000002',
 };
+function completion(usage?: Record<string, number>, finish = 'stop') {
+  return JSON.stringify({
+    id: 'test',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content: '实验没有提高准确率。' },
+        finish_reason: finish,
+      },
+    ],
+    ...(usage ? { usage } : {}),
+  });
+}
 function sse(usage?: Record<string, number>) {
   return (
     [
@@ -55,7 +68,7 @@ function sse(usage?: Record<string, number>) {
   );
 }
 afterEach(() => vi.unstubAllGlobals());
-describe('installed pi-ai SDK transport integration', () => {
+describe('installed Soil transport', () => {
   it('emits a text draft before the real SDK response finishes, retaining unknown usage', async () => {
     const parts = sse().split('\n\n');
     let finish!: () => void;
@@ -110,7 +123,7 @@ describe('installed pi-ai SDK transport integration', () => {
       const fetch = vi
         .fn()
         .mockImplementation(
-          async () => new Response(sse(raw), { headers: { 'content-type': 'text/event-stream' } }),
+          async () => new Response(completion(raw), { headers: { 'content-type': 'application/json' } }),
         );
       vi.stubGlobal('fetch', fetch);
       const result = await completeTranslation(
@@ -190,6 +203,83 @@ describe('installed pi-ai SDK transport integration', () => {
       status: 'unknown',
       usageStatus: 'unknown',
     });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403, 429, 500])('treats HTTP %s as a definite failure', async (status) => {
+    const fetch = vi.fn().mockResolvedValue(new Response('no', { status }));
+    vi.stubGlobal('fetch', fetch);
+    const result = await completeTranslation(model, 'local-test-only', 'source');
+    expect(result.status).toBe('failed');
+    expect(result.errorCode).toBe(status === 401 || status === 403 ? 'LLM_AUTH_FAILED' : 'LLM_UNAVAILABLE');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a mid-stream drop unknown after the request was sent', async () => {
+    const fetch = vi.fn().mockImplementation(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              `data: ${JSON.stringify({
+                choices: [{ index: 0, delta: { content: '半' }, finish_reason: null }],
+              })}\n\n`,
+            ),
+          );
+          controller.error(new Error('socket dropped'));
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const result = await completeTranslation(model, 'local-test-only', 'source', '', () => undefined);
+    expect(result.status).toBe('unknown');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps known usage when a length stop includes every raw counter', async () => {
+    const fetch = vi.fn().mockImplementation(
+      async () =>
+        new Response(completion({ prompt_tokens: 19, completion_tokens: 8192, total_tokens: 8211 }, 'length'), {
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const result = await completeTranslation(model, 'local-test-only', 'source');
+    expect(result).toMatchObject({
+      status: 'failed',
+      errorCode: 'LLM_OUTPUT_TRUNCATED',
+      usageStatus: 'known',
+      inputTokens: 19,
+      outputTokens: 8192,
+      totalTokens: 8211,
+    });
+    expect(result.text).toBeUndefined();
+  });
+
+  it('assembles a draft when the provider splits the SSE body into small chunks', async () => {
+    const bytes = new TextEncoder().encode(sse({ prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 }));
+    const fetch = vi.fn().mockImplementation(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let index = 0; index < bytes.length; index += 5) {
+            controller.enqueue(bytes.slice(index, index + 5));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const drafts: string[] = [];
+    const result = await completeTranslation(model, 'local-test-only', 'source', '', (text) => drafts.push(text));
+    expect(result).toMatchObject({
+      status: 'succeeded',
+      text: '实验没有提高准确率。',
+      usageStatus: 'known',
+      inputTokens: 4,
+    });
+    expect(drafts.join('')).toContain('实验没有提高准确率。');
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

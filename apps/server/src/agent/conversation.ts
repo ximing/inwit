@@ -1,4 +1,4 @@
-import type { AgentEvent } from '@earendil-works/pi-agent-core';
+import type { HostEvent } from './host-events.js';
 import { conversationJobPayloadSchema } from '@inwit/dto';
 import type { JobRow } from '../db/schema.js';
 import { logger } from '../utils/logger.js';
@@ -29,13 +29,9 @@ import { runAgentJob } from './run-agent-job.js';
 
 const DRAFT_FLUSH_MS = 150;
 
-function streamEventOf(event: AgentEvent): Parameters<typeof applyConversationStream>[1] | null {
-  if (event.type === 'message_update') {
-    const inner = event.assistantMessageEvent;
-    if (inner.type === 'text_delta') return { type: 'text_delta', delta: inner.delta };
-    if (inner.type === 'thinking_delta') return { type: 'thinking_delta', delta: inner.delta };
-    return null;
-  }
+function streamEventOf(event: HostEvent): Parameters<typeof applyConversationStream>[1] | null {
+  if (event.type === 'text_delta') return { type: 'text_delta', delta: event.delta };
+  if (event.type === 'thinking_delta') return { type: 'thinking_delta', delta: event.delta };
   if (event.type === 'message_end' && isAssistantMessage(event.message)) {
     return { type: 'message_end', ...readAssistantPieces(event.message) };
   }
@@ -47,7 +43,7 @@ function streamEventOf(event: AgentEvent): Parameters<typeof applyConversationSt
 function createDraftSink(
   write: (view: ConversationStreamView) => Promise<void>,
 ): {
-  push(event: AgentEvent): void;
+  push(event: HostEvent): void;
   finish(): Promise<ConversationStreamView>;
 } {
   let state: ConversationStreamState = emptyConversationStream();
@@ -179,9 +175,9 @@ export async function processConversation(job: JobRow): Promise<void> {
       tools: conversationTools(session),
       maxTurns: 12,
       onEvent: (event) => draft.push(event),
-      verify: async ({ agent }) => {
+      verify: async ({ messages }) => {
         const view = await draft.finish();
-        const text = extractAssistantText(agent.state.messages);
+        const text = extractAssistantText(messages);
         const reply = text || fallbackReply(session.actions);
         if (!reply) throw new Error('回答是空的');
         await completeConversationMessage({

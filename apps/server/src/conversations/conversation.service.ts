@@ -37,7 +37,7 @@ import {
 } from './conversation-message-logic.js';
 import { loadMindNodeFacts, ownedNodeRefs } from './conversation-nodes.js';
 import { assertOwnedLlmConfig } from '../llm/llm.service.js';
-import { resolveModelFor } from '../llm/pi.js';
+import { resolveModelFor } from '../llm/models.js';
 
 const MESSAGE_CAP = 200;
 

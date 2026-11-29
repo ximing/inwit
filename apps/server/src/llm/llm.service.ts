@@ -6,7 +6,7 @@ import { AppError } from '../errors.js';
 import { SAVED_ENDPOINT_CODES, assertOptionalPublicBaseUrl } from '../net/public-url.js';
 import { decryptSecret, encryptSecret, maskApiKey } from './crypto.js';
 import { completeChat } from './usage.js';
-import { resolvedFromRow } from './pi.js';
+import { resolvedFromRow } from './models.js';
 
 function toPublic(row: LlmConfigRow): LlmConfig {
   const plain = decryptSecret(row.apiKeyEncrypted);

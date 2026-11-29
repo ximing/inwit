@@ -6,7 +6,7 @@ import {
   PROVIDER_MODELS,
 } from '@inwit/dto';
 import { describe, expect, it } from 'vitest';
-import { DASHSCOPE_COMPATIBLE_BASE_URL, openaiCompatModel } from './pi.js';
+import { DASHSCOPE_COMPATIBLE_BASE_URL, bindProviderModel } from './models.js';
 
 describe('llm provider catalog', () => {
   it('gives every provider a label, official URL, and a default model that is also a suggestion', () => {
@@ -22,22 +22,40 @@ describe('llm provider catalog', () => {
     expect(PROVIDER_LABELS.doubao).toBe('豆包');
   });
 
-  it('forces Moonshot request fields for Kimi, including a custom base URL', () => {
-    const model = openaiCompatModel('kimi', 'kimi-k3', 'https://proxy.example/v1');
-    expect(model.provider).toBe('kimi');
-    expect(model.baseUrl).toBe('https://proxy.example/v1');
-    expect(model.compat?.maxTokensField).toBe('max_tokens');
-    expect(model.compat?.supportsStore).toBe(false);
-    expect(model.compat?.supportsDeveloperRole).toBe(false);
-    expect(model.contextWindow).toBe(1_048_576);
-    expect(model.maxTokens).toBe(131_072);
+  it('sends Kimi max_tokens on a custom base URL', () => {
+    const bound = bindProviderModel({
+      provider: 'kimi',
+      modelId: 'kimi-k3',
+      apiKey: 'test-key',
+      baseUrl: 'https://proxy.example/v1',
+      maxOutputTokens: 128,
+    });
+    const encoded = bound.encode({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(encoded.url).toBe('https://proxy.example/v1/chat/completions');
+    expect(encoded.body.max_tokens).toBe(128);
+    expect(encoded.body.max_completion_tokens).toBeUndefined();
+    expect(bound.model).toBe('kimi-k3');
   });
 
-  it('leaves other providers to URL auto-detect', () => {
-    const dashscope = openaiCompatModel('dashscope', 'qwen-plus', DASHSCOPE_COMPATIBLE_BASE_URL);
-    const gemini = openaiCompatModel('gemini', 'gemini-2.5-flash', PROVIDER_BASE_URLS.gemini);
-    expect(dashscope.compat).toBeUndefined();
-    expect(gemini.compat).toBeUndefined();
-    expect(gemini.id).toBe('gemini-2.5-flash');
+  it('keeps DashScope and Gemini on the OpenAI-compatible route', () => {
+    const dashscope = bindProviderModel({
+      provider: 'dashscope',
+      modelId: 'qwen-plus',
+      apiKey: 'test-key',
+      baseUrl: DASHSCOPE_COMPATIBLE_BASE_URL,
+      maxOutputTokens: 64,
+    });
+    const gemini = bindProviderModel({
+      provider: 'gemini',
+      modelId: 'gemini-2.5-flash',
+      apiKey: 'test-key',
+      baseUrl: PROVIDER_BASE_URLS.gemini,
+      maxOutputTokens: 64,
+    });
+    expect(dashscope.encode({ messages: [{ role: 'user', content: 'hi' }] }).url).toContain(
+      '/compatible-mode/v1/chat/completions',
+    );
+    expect(gemini.encode({ messages: [{ role: 'user', content: 'hi' }] }).url).toContain('/v1beta/openai');
+    expect(gemini.model).toBe('gemini-2.5-flash');
   });
 });

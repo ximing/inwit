@@ -108,6 +108,17 @@ export const envSchema = z.object({
   MEMORY_ORGANIZE_ENABLED: boolEnum.default('true'),
   /** When false, GET /api/sync is not registered. Row triggers keep writing. */
   SYNC_ENABLED: boolEnum.default('true'),
+  /**
+   * Dual-channel agent observability. Only the literal string "true" enables it.
+   * Channel A needs AF_CLOUD_RUNTIME_TOKEN; channel B needs AF_CLOUD_INGEST_TOKEN.
+   * Either token may be empty, which turns that channel off without disabling the other.
+   */
+  AF_CLOUD_ENABLED: z.enum(['true', 'false']).default('false'),
+  AF_CLOUD_ENDPOINT: z.string().url().default('https://af.aimo.plus'),
+  AF_CLOUD_RUNTIME_TOKEN: optionalNonEmpty,
+  AF_CLOUD_INGEST_TOKEN: optionalNonEmpty,
+  /** Optional HMAC salt. When omitted, user pseudonyms fall back to JWT_SECRET. */
+  AF_CLOUD_USER_HASH_SECRET: optionalNonEmpty,
 });
 
 export const config = envSchema.parse(process.env);

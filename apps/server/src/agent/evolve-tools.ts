@@ -1,5 +1,5 @@
-import { Type, type Static } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type, type Static } from '@sinclair/typebox';
+import { ToolFeedbackError, type InwitTool as AgentTool } from './tool-adapter.js';
 import { CARD_LINK_TYPES, type CardLinkType, type EvolveReason } from '@inwit/dto';
 import { and, asc, count, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { planCardIndex } from '../cards/card-acceptance-logic.js';
@@ -68,14 +68,14 @@ export function readCardTool(session: EvolveSession): AgentTool<typeof readCardS
     parameters: readCardSchema,
     execute: async (_id, params) => {
       if (params.cardId !== session.cardId) {
-        throw new Error('cardId does not match the job card');
+        throw new ToolFeedbackError('cardId does not match the job card');
       }
       const [card] = await getDb()
         .select()
         .from(cards)
         .where(and(eq(cards.id, session.cardId), eq(cards.userId, session.userId), isNull(cards.deletedAt)))
         .limit(1);
-      if (!card) throw new Error('card not found');
+      if (!card) throw new ToolFeedbackError('card not found');
 
       const [questionRows, [state], logRows, memory] = await Promise.all([
         getDb()
@@ -176,7 +176,7 @@ export function evolveWriteQuestionsTool(
     execute: async (_id, params) => {
       const allowed = allowedQuestionCardIds(session);
       if (!allowed.has(params.cardId)) {
-        throw new Error(
+        throw new ToolFeedbackError(
           session.reason === 'fuzzy'
             ? 'fuzzy 只能给原卡追加题目'
             : 'repeated_forgot 只能给 split_card 返回的子卡出题，请先 split_card',
@@ -187,7 +187,7 @@ export function evolveWriteQuestionsTool(
         .from(cards)
         .where(and(eq(cards.id, params.cardId), eq(cards.userId, session.userId), isNull(cards.deletedAt)))
         .limit(1);
-      if (!card) throw new Error('card not found');
+      if (!card) throw new ToolFeedbackError('card not found');
 
       if (session.reason === 'fuzzy') {
         const existing = await getDb()
@@ -201,7 +201,7 @@ export function evolveWriteQuestionsTool(
           existingTypes.length < 3 &&
           existingTypes.includes(nextType)
         ) {
-          throw new Error(
+          throw new ToolFeedbackError(
             `新题型必须和已有题不同（已有：${existingTypes.join(', ') || '无'}）`,
           );
         }
@@ -319,17 +319,17 @@ export function splitCardTool(session: EvolveSession): AgentTool<typeof splitCar
     parameters: splitCardSchema,
     execute: async (_id, params) => {
       if (session.reason !== 'repeated_forgot') {
-        throw new Error('split_card 只用于 repeated_forgot');
+        throw new ToolFeedbackError('split_card 只用于 repeated_forgot');
       }
       if (params.cardId !== session.cardId) {
-        throw new Error('cardId does not match the job card');
+        throw new ToolFeedbackError('cardId does not match the job card');
       }
       const [parent] = await getDb()
         .select()
         .from(cards)
         .where(and(eq(cards.id, session.cardId), eq(cards.userId, session.userId), isNull(cards.deletedAt)))
         .limit(1);
-      if (!parent) throw new Error('card not found');
+      if (!parent) throw new ToolFeedbackError('card not found');
 
       const existing = await loadSplitChildren(session.userId, parent.id);
       if (existing.length > 0) {

@@ -34,6 +34,9 @@ export function registerTranslationSettingsRoutes(app: FastifyInstance): void {
       snapshot,
       key,
       'The experiment did not improve accuracy.',
+      '',
+      undefined,
+      userId,
     );
     await logTranslationUsage(userId, snapshot, result);
     return {

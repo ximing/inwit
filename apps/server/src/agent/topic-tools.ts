@@ -1,5 +1,5 @@
-import { Type, type Static } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type, type Static } from '@sinclair/typebox';
+import { ToolFeedbackError, type InwitTool as AgentTool } from './tool-adapter.js';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import { cards, documents, memories, topics } from '../db/schema.js';
@@ -65,7 +65,7 @@ export function readTopicContextTool(session: DigestSession): AgentTool<typeof r
     parameters: readTopicContextSchema,
     execute: async (_id, params) => {
       if (params.topicId !== session.topicId) {
-        throw new Error('topicId does not match the job topic');
+        throw new ToolFeedbackError('topicId does not match the job topic');
       }
       try {
         const [topic] = await getDb()
@@ -73,7 +73,7 @@ export function readTopicContextTool(session: DigestSession): AgentTool<typeof r
           .from(topics)
           .where(and(eq(topics.id, params.topicId), eq(topics.userId, session.userId)))
           .limit(1);
-        if (!topic) throw new Error('topic not found');
+        if (!topic) throw new ToolFeedbackError('topic not found');
 
         const cardRows = await getDb()
           .select({
@@ -164,7 +164,7 @@ export function updateKnowledgeMapTool(
       '用完整大纲树替换当前知识地图。已挂载的 cardId / documentId 必须全部出现在树里（只能移动不能丢）。空白概念设 uncovered=true 且不要挂卡。已有节点请带上 id。',
     parameters: updateKnowledgeMapSchema,
     execute: async (_id, params) => {
-      if (!session.topicId) throw new Error('missing topicId');
+      if (!session.topicId) throw new ToolFeedbackError('missing topicId');
       try {
         const result = await applyTopicOutline({
           userId: session.userId,
@@ -194,12 +194,12 @@ export function readMapNodeTool(session: DigestSession): AgentTool<typeof readMa
     parameters: readMapNodeSchema,
     execute: async (_id, params) => {
       if (session.mapNodeId && params.nodeId !== session.mapNodeId) {
-        throw new Error('nodeId does not match the job node');
+        throw new ToolFeedbackError('nodeId does not match the job node');
       }
       try {
         const node = await getOwnedMapNode(session.userId, params.nodeId);
         if (session.topicId && node.topicId !== session.topicId) {
-          throw new Error('node does not belong to this topic');
+          throw new ToolFeedbackError('node does not belong to this topic');
         }
         const [topic] = await getDb()
           .select({ id: topics.id, title: topics.title, goal: topics.goal })
@@ -251,7 +251,7 @@ export function writeFillDocumentTool(session: DigestSession): AgentTool<typeof 
       '把空白概念的入门讲解写入当前文档。必须先写文档再 write_cards。用 markdown，分段清楚，返回值含 numberedView 编号块视图，供 blockIndex + quote 引用。',
     parameters: writeDocumentSchema,
     execute: async (_id, params) => {
-      if (!session.documentId) throw new Error('missing documentId');
+      if (!session.documentId) throw new ToolFeedbackError('missing documentId');
       const contentMd = params.contentMd.trim();
       const contentJson = markdownToContentJson(contentMd);
       const title = params.title?.trim() || titleFromDoc(contentJson);
@@ -270,7 +270,7 @@ export function writeFillDocumentTool(session: DigestSession): AgentTool<typeof 
           ),
         )
         .returning();
-      if (!row) throw new Error('document not found');
+      if (!row) throw new ToolFeedbackError('document not found');
       session.documentWritten = true;
       const { blocks, numberedView } = numberedBlocksFromDoc(asPmJson(row.contentJson));
       const payload = {
@@ -298,7 +298,7 @@ export function fillWriteCardsTool(session: DigestSession): AgentTool<typeof fil
     parameters: fillWriteCardsSchema,
     execute: async (id, params) => {
       if (!session.documentWritten) {
-        throw new Error('先调用 write_document 再 write_cards');
+        throw new ToolFeedbackError('先调用 write_document 再 write_cards');
       }
       return base.execute(id, params);
     },
@@ -319,7 +319,7 @@ export function updateNodeNoteTool(session: DigestSession): AgentTool<typeof upd
     parameters: updateNodeNoteSchema,
     execute: async (_id, params) => {
       if (session.mapNodeId && params.nodeId !== session.mapNodeId) {
-        throw new Error('nodeId does not match the job node');
+        throw new ToolFeedbackError('nodeId does not match the job node');
       }
       try {
         const node = await updateMapNode(session.userId, params.nodeId, { note: params.note });

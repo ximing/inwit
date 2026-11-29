@@ -1,60 +1,75 @@
-import { contentText } from '@earendil-works/pi-ai';
 import type { TranslationModelSnapshot, TranslationUsage } from '@inwit/dto';
-import { resolvedOf } from './pi.js';
+import { ModelError } from '@soiljs/models';
+import { pinnedFetch } from '../net/pinned-fetch.js';
+import { aliasReasoningFetch } from './reasoning-alias.js';
+import { mapModelError, TransportAppError } from './model-errors.js';
+import { resolvedOf } from './models.js';
+import { currentModelTrace, ModelTrace, runWithModelTrace } from './observability.js';
 import {
   mergeProviderUsage,
   TRANSLATION_SYSTEM_PROMPT,
   UNKNOWN_TRANSLATION_USAGE,
 } from './translation-call-logic.js';
+
 export interface TranslationCallResult extends TranslationUsage {
   status: 'succeeded' | 'failed' | 'unknown';
   text?: string;
   errorCode?: string;
 }
-/** Single SDK call, with raw transport observation because the SDK normalizes missing usage to zero. */
+
+function failed(usage: TranslationUsage, errorCode: string): TranslationCallResult {
+  return { status: 'failed', errorCode, ...usage };
+}
+
+/**
+ * One Soil call. The raw response is tapped before reasoning aliasing so usage
+ * stays on the provider's own counters, including Anthropic's split input.
+ */
 export async function completeTranslation(
   snapshot: TranslationModelSnapshot,
   apiKey: string,
   sourceText: string,
   contextText = '',
   onDraft?: (text: string) => void,
+  userId?: string,
 ): Promise<TranslationCallResult> {
+  const nested = currentModelTrace();
+  if (nested) return translate(snapshot, apiKey, sourceText, contextText, onDraft, nested, false);
+  const owner = userId?.trim() ? userId.trim() : 'unattributed';
+  const trace = new ModelTrace('translation-call', owner, [apiKey], true);
+  return runWithModelTrace(trace, () => translate(snapshot, apiKey, sourceText, contextText, onDraft, trace, true));
+}
+
+function httpStatusOf(err: unknown): number | undefined {
+  if (err instanceof ModelError && typeof err.statusCode === 'number') return err.statusCode;
+  if (err instanceof TransportAppError && typeof err.statusCode === 'number') return err.statusCode;
+  return undefined;
+}
+
+async function translate(
+  snapshot: TranslationModelSnapshot,
+  apiKey: string,
+  sourceText: string,
+  contextText: string,
+  onDraft: ((text: string) => void) | undefined,
+  trace: ModelTrace,
+  ownsTrace: boolean,
+): Promise<TranslationCallResult> {
+  const end = (status: 'completed' | 'failed', error?: unknown, stopReason?: string) => {
+    if (!ownsTrace) return;
+    trace.finish(status, { ...(error !== undefined ? { error } : {}), ...(stopReason ? { stopReason } : {}) });
+  };
   let usage: TranslationUsage = { ...UNKNOWN_TRANSLATION_USAGE };
   let requested = false;
   let responseStatus: number | undefined;
   try {
-    const resolved = await resolvedOf(
-      snapshot.provider,
-      snapshot.model,
-      apiKey,
-      snapshot.baseUrl,
-      'user',
-      snapshot.configId,
-    );
-    // Completion tokens may include hidden reasoning. A short source does not imply a
-    // small output budget; use the model's effective capability, bounded by context.
-    const estimate = (s: string) =>
-      Math.ceil(
-        (s.match(/[\x00-\x7F]/g)?.length ?? 0) / 3 + (s.match(/[^\x00-\x7F]/gu)?.length ?? 0) * 1.5,
-      );
-    const inputTokens = (context: string) =>
-      estimate(JSON.stringify({ context, target: sourceText })) +
-      estimate(TRANSLATION_SYSTEM_PROMPT) +
-      128;
-    const requiredInput = inputTokens('');
-    const maxTokens = Math.min(
-      resolved.model.maxTokens,
-      resolved.model.contextWindow - requiredInput,
-    );
-    if (maxTokens <= 0)
-      return { status: 'failed', errorCode: 'PDF_TRANSLATION_CONTEXT_TOO_LARGE', ...usage };
-    // Neighboring context is optional; never reduce the answer/reasoning allowance for it.
-    if (inputTokens(contextText) + maxTokens > resolved.model.contextWindow) contextText = '';
-    const observedFetch: typeof fetch = async (input, init) => {
-      // A provider adapter must never silently retry a charged HTTP request.
+    const observed = async (input: string | URL | { url: string }, init?: RequestInit) => {
       if (requested) throw new Error('PDF_TRANSLATION_REDISPATCH_BLOCKED');
-      requested = true;
-      const response = await fetch(input, { ...init, redirect: 'error' });
+      const response = await pinnedFetch(input, init, {
+        onDispatch() {
+          requested = true;
+        },
+      });
       responseStatus = response.status;
       if (!response.body) return response;
       let pending = '';
@@ -63,19 +78,20 @@ export async function completeTranslation(
         const raw = line.startsWith('data:') ? line.slice(5).trim() : line.trim();
         if (!raw || raw === '[DONE]') return;
         try {
-          usage = mergeProviderUsage(usage, JSON.parse(raw));
+          usage = mergeProviderUsage(usage, JSON.parse(raw) as unknown);
         } catch {
-          /* SSE event and partial JSON lines contain no usage. */
+          /* Partial SSE lines contain no usage. */
         }
       };
       const body = response.body.pipeThrough(
         new TransformStream<Uint8Array, Uint8Array>({
           transform(chunk, controller) {
             pending += decoder.decode(chunk, { stream: true });
-            let i;
-            while ((i = pending.indexOf('\n')) >= 0) {
-              inspect(pending.slice(0, i));
-              pending = pending.slice(i + 1);
+            let index = pending.indexOf('\n');
+            while (index >= 0) {
+              inspect(pending.slice(0, index));
+              pending = pending.slice(index + 1);
+              index = pending.indexOf('\n');
             }
             controller.enqueue(chunk);
           },
@@ -91,59 +107,102 @@ export async function completeTranslation(
         headers: response.headers,
       });
     };
-    const invoke = onDraft
-      ? resolved.models.streamSimple.bind(resolved.models)
-      : resolved.models.completeSimple.bind(resolved.models);
-    const output = invoke(
-      resolved.model,
-      {
-        systemPrompt: TRANSLATION_SYSTEM_PROMPT,
-        messages: [
-          {
-            role: 'user',
-            content: JSON.stringify({ context: contextText, target: sourceText }),
-            timestamp: Date.now(),
-          },
-        ],
-      },
-      { apiKey, signal: AbortSignal.timeout(60_000), maxTokens, fetch: observedFetch },
+    const fetchImpl = snapshot.provider === 'claude' ? observed : aliasReasoningFetch(observed);
+    const resolved = await resolvedOf(
+      snapshot.provider,
+      snapshot.model,
+      apiKey,
+      snapshot.baseUrl,
+      'user',
+      snapshot.configId,
+      fetchImpl,
     );
-    if (onDraft) {
-      const pieces = new Map<number, string>();
-      for await (const event of output as import('@earendil-works/pi-ai').AssistantMessageEventStream) {
-        if (event.type === 'text_delta')
-          pieces.set(event.contentIndex, (pieces.get(event.contentIndex) ?? '') + event.delta);
-        else if (event.type === 'text_end') pieces.set(event.contentIndex, event.content);
-        else continue;
-        // Do not retain SDK partial objects: they mutate as the response grows.
-        onDraft?.(
-          [...pieces.entries()]
-            .sort(([a], [b]) => a - b)
-            .map(([, text]) => text)
-            .join(''),
-        );
+    const estimate = (value: string) =>
+      Math.ceil(
+        (value.match(/[\x00-\x7F]/g)?.length ?? 0) / 3 + (value.match(/[^\x00-\x7F]/gu)?.length ?? 0) * 1.5,
+      );
+    const inputTokens = (context: string) =>
+      estimate(JSON.stringify({ context, target: sourceText })) + estimate(TRANSLATION_SYSTEM_PROMPT) + 128;
+    const requiredInput = inputTokens('');
+    const maxTokens = Math.min(resolved.limits.maxOutputTokens, resolved.limits.contextWindow - requiredInput);
+    if (maxTokens <= 0) {
+      end('failed', undefined, 'PDF_TRANSLATION_CONTEXT_TOO_LARGE');
+      return failed(usage, 'PDF_TRANSLATION_CONTEXT_TOO_LARGE');
+    }
+    let context = contextText;
+    if (inputTokens(context) + maxTokens > resolved.limits.contextWindow) context = '';
+    const messages = [
+      { role: 'system' as const, content: TRANSLATION_SYSTEM_PROMPT },
+      { role: 'user' as const, content: JSON.stringify({ context, target: sourceText }) },
+    ];
+    const signal = AbortSignal.timeout(60_000);
+    trace.annotate({ metadata: { provider: snapshot.provider, model: snapshot.model } });
+    if (!onDraft) {
+      const result = await resolved.bound.generate({ messages, maxOutputTokens: maxTokens, signal });
+      const settled = settle(result.finishReason, result.text, usage, responseStatus, requested);
+      end(settled.status === 'succeeded' ? 'completed' : 'failed', undefined, settled.errorCode ?? result.finishReason);
+      return settled;
+    }
+    let text = '';
+    let finish = 'unknown';
+    for await (const event of resolved.bound.stream({ messages, maxOutputTokens: maxTokens, signal })) {
+      if (event.type === 'text.delta') {
+        text += event.delta;
+        onDraft(text);
+      } else if (event.type === 'response.completed') {
+        text = event.response.text;
+        finish = event.response.finishReason;
       }
     }
-    const response = onDraft
-      ? await (output as import('@earendil-works/pi-ai').AssistantMessageEventStream).result()
-      : ((await output) as import('@earendil-works/pi-ai').AssistantMessage);
-    if (response.stopReason === 'length')
-      return { status: 'failed', errorCode: 'LLM_OUTPUT_TRUNCATED', ...usage };
-    if (response.stopReason === 'aborted')
-      return { status: 'unknown', errorCode: 'LLM_TIMEOUT', ...usage };
-    if (response.stopReason === 'error')
+    const settled = settle(finish, text, usage, responseStatus, requested);
+    end(settled.status === 'succeeded' ? 'completed' : 'failed', undefined, settled.errorCode ?? finish);
+    return settled;
+  } catch (err) {
+    if (err instanceof Error && err.message === 'PDF_TRANSLATION_REDISPATCH_BLOCKED') {
+      end('failed', err, 'PDF_TRANSLATION_REDISPATCH_BLOCKED');
       return {
-        status:
-          responseStatus && responseStatus >= 400 ? 'failed' : requested ? 'unknown' : 'failed',
-        errorCode:
-          responseStatus === 401 || responseStatus === 403 ? 'LLM_AUTH_FAILED' : 'LLM_UNAVAILABLE',
+        status: requested ? 'unknown' : 'failed',
+        errorCode: 'PDF_TRANSLATION_REDISPATCH_BLOCKED',
         ...usage,
       };
-    const text = contentText(response.content).trim();
-    if (!text || response.stopReason !== 'stop')
-      return { status: 'failed', errorCode: 'PDF_TRANSLATION_INVALID_OUTPUT', ...usage };
-    return { status: 'succeeded', text, ...usage };
-  } catch {
-    return { status: requested ? 'unknown' : 'failed', errorCode: 'LLM_UNAVAILABLE', ...usage };
+    }
+    const app = mapModelError(err);
+    const http = httpStatusOf(err) ?? (typeof responseStatus === 'number' && responseStatus >= 400 ? responseStatus : undefined);
+    if (typeof http === 'number' && http >= 400) {
+      const errorCode = http === 401 || http === 403 ? 'LLM_AUTH_FAILED' : 'LLM_UNAVAILABLE';
+      end('failed', app, errorCode);
+      return failed(usage, errorCode);
+    }
+    if (app.code === 'LLM_TIMEOUT' || (err instanceof ModelError && (err.code === 'aborted' || err.code === 'timeout'))) {
+      end('failed', app, 'aborted');
+      return { status: 'unknown', errorCode: 'LLM_TIMEOUT', ...usage };
+    }
+    end('failed', app);
+    return {
+      status: requested ? 'unknown' : 'failed',
+      errorCode: app.code === 'LLM_AUTH_FAILED' ? 'LLM_AUTH_FAILED' : 'LLM_UNAVAILABLE',
+      ...usage,
+    };
   }
+}
+
+function settle(
+  finishReason: string,
+  text: string,
+  usage: TranslationUsage,
+  responseStatus: number | undefined,
+  requested: boolean,
+): TranslationCallResult {
+  if (finishReason === 'length') return failed(usage, 'LLM_OUTPUT_TRUNCATED');
+  if (finishReason === 'aborted') return { status: 'unknown', errorCode: 'LLM_TIMEOUT', ...usage };
+  if (finishReason === 'error' || finishReason === 'content_filter') {
+    return {
+      status: responseStatus && responseStatus >= 400 ? 'failed' : requested ? 'unknown' : 'failed',
+      errorCode: responseStatus === 401 || responseStatus === 403 ? 'LLM_AUTH_FAILED' : 'LLM_UNAVAILABLE',
+      ...usage,
+    };
+  }
+  const trimmed = text.trim();
+  if (!trimmed || finishReason !== 'stop') return failed(usage, 'PDF_TRANSLATION_INVALID_OUTPUT');
+  return { status: 'succeeded', text: trimmed, ...usage };
 }

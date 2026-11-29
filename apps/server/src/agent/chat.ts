@@ -53,8 +53,8 @@ export async function processChat(job: JobRow): Promise<void> {
     tools: chatTools(session),
     maxTurns: 32,
     context: { documentId },
-    verify: async ({ agent, executionId }) => {
-      const answerText = extractAssistantText(agent.state.messages);
+    verify: async ({ messages, executionId }) => {
+      const answerText = extractAssistantText(messages);
       if (answerText.length === 0) {
         throw new AgentTerminalError('chat produced no answer', 'answer=0');
       }

@@ -1,5 +1,5 @@
-import { Type } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type } from '@sinclair/typebox';
+import type { InwitTool as AgentTool } from './tool-adapter.js';
 import { conceptPracticeJobPayloadSchema, EXERCISE_TO_QUESTION_TYPE } from '@inwit/dto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';

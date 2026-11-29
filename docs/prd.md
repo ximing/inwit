@@ -4,7 +4,7 @@
 
 > 版本：v0.1（需求基线）
 > 状态：待开发
-> 技术基调：TypeScript 全栈 / 服务端优先 / pi-agent 作为 Agent 运行时
+> 技术基调：TypeScript 全栈 / 服务端优先 / `@soiljs/agent` 作为 Agent 运行时（原文写作 pi-agent，现已迁移）
 
 ---
 
@@ -37,7 +37,7 @@
 ### 2.2 AI 消化 —— 后台自动加工
 
 - **异步执行**：用户粘贴后立刻返回，消化 Agent 在后台任务队列中运行
-- 消化 Agent（基于 pi-agent-core 的 agent loop）职责：
+- 消化 Agent（基于 `@soiljs/agent` 的回合循环）职责：
   1. 把长内容切成「原子卡片」：一条概念 + 一个例子 + 一个易混点，独立可复习
   2. 自动打标签，建立知识关联（如「梯度消失」→「反向传播」「sigmoid」）
   3. 为每张卡片生成自测题：填空 / 对比题 / "这句话哪里错了"判断题
@@ -129,11 +129,11 @@ Memory 分三层，全部落库，Agent 可读可写：
 │   用户系统 / BYOK LLM 配置 / 捕捉 inbox     │
 │   复习队列 / 任务队列管理后台 / 周报         │
 ├────────────────────────────────────────────┤
-│ Agent 层 (全部收敛于 pi-agent-core)：        │
+│ Agent 层 (全部收敛于 @soiljs/agent)：        │
 │   消化 Agent：扫描 inbox→切卡→出题→关联     │
 │   进化 Agent：读复习反馈→更新 Memory        │
-│   能力扩展一律开发为 pi-agent 插件/AgentTool │
-│ LLM 接入 (@earendil-works/pi-ai)：          │
+│   能力扩展一律开发为宿主工具（TypeBox）      │
+│ LLM 接入 (@soiljs/models)：                 │
 │   OpenAI / DeepSeek / Claude / 智谱 (BYOK)  │
 ├────────────────────────────────────────────┤
 │ 数据层：                                    │
@@ -165,8 +165,8 @@ inwit/
 |---|---|---|
 | 数据归属 | 服务端为中心 | 桌面端离线仅缓存复习队列，联网回传反馈 |
 | 服务端框架 | Fastify 5 + drizzle-orm | 复用 vital 的工程模式（worker.ts 独立进程跑队列） |
-| Agent 运行时 | pi-agent-core 0.85.x | **所有 Agent 功能收敛于 pi-agent**：消化/进化 Agent 均为 pi `Agent` 实例，业务动作封装为 `AgentTool`（参考 vital `agent/harness.ts` + `agent/tools.ts`）；新能力一律以 pi-agent 插件扩展，不在 agent 体系外另写 LLM 调用 |
-| 多供应商 LLM | pi-ai | 用户级 BYOK，支持 OpenAI/DeepSeek/Claude/智谱；key 加密存储（参考 vital `llm/crypto.ts` + `llm/store.ts`） |
+| Agent 运行时 | `@soiljs/agent` 0.2.0 | **所有 Agent 功能收敛于宿主 Runtime**：消化/进化等仍是一个 Agent 定义加一组工具。工具用 TypeBox 描述，经 `tool-adapter.ts` 注册。新能力加工具，不在这层之外另写对话调用 |
+| 多供应商 LLM | `@soiljs/models` 0.2.0 | 用户级 BYOK。Claude 走 Anthropic Messages，其余供应商走 OpenAI 兼容接口；key 加密存储 |
 | Embedding | 百炼 multimodal-embedding 接口，模型 `qwen3-vl-embedding`，**2560 维**，单批 ≤20 条 | 服务端直调，照抄 vital `retrieval/embedding.ts` |
 | Rerank | 百炼 text-rerank 接口，模型 `qwen3.7-text-rerank` | 照抄 vital `retrieval/rerank.ts` |
 | 向量检索 | Qdrant 1.19.x（自建） | collection 按环境拆分，cosine，2560 维 |
@@ -175,9 +175,9 @@ inwit/
 | 前端状态管理 | rab-react | 开发时参考 rab-react skill |
 | 桌面端 | Tauri | 截图 + OCR |
 
-### 4.3.1 Agent 插件体系（所有 Agent 功能收敛于 pi-agent）
+### 4.3.1 Agent 工具面（所有 Agent 功能收敛于 `@soiljs/agent`）
 
-统一约定：**不允许在 pi-agent 体系之外直接调 LLM**。所有智能行为都是一个 pi `Agent` 实例 + 一组 `AgentTool`。
+统一约定：**对话类调用走宿主 Runtime**。每个智能行为是一个 Agent 定义加一组工具。OCR 与检索仍用各自的 HTTP 客户端，不经过这层。
 
 ```
 ┌─ 消化 Agent (digest) ─────────────────────────┐
@@ -196,11 +196,11 @@ inwit/
 │        update_knowledge_map /                 │
 │        suggest_gap / attribute_document       │
 └────────────────────────────────────────────────┘
-        共享底座：pi-ai BYOK 模型解析 + Memory 存取 + 检索 pipeline
+        共享底座：@soiljs/models BYOK 模型解析 + Memory 存取 + 检索 pipeline
 ```
 
 - 每个 Agent 是后台任务队列里的一类 job（`jobs.type`），由 worker 进程调度执行
-- Agent 的工具面最小化：只注入 DB / 检索 / Memory 句柄，不给 shell / fs（pi 无内置权限系统）
+- Agent 的工具面最小化：只注入 DB / 检索 / Memory 句柄，不给 shell / fs
 - 新能力（周报、专题生成、网页剪藏理解…）= 新 AgentTool 或新 Agent 定义，不改底座
 - Memory 读写也走 AgentTool（`search_memories` 复用混合检索 pipeline）
 
@@ -268,7 +268,7 @@ llm_usage_logs      -- id, user_id, execution_id?, provider, model, capability(c
 
 ## 7. 非功能需求
 
-- **隐私/安全**：用户 LLM key 加密存储；pi-agent 无权限系统，agent 工具面最小化（只给 DB/检索句柄，不给 shell/fs）
+- **隐私/安全**：用户 LLM key 加密存储；agent 工具面最小化（只给 DB/检索句柄，不给 shell/fs）。运行时观测发往 `https://af.aimo.plus` 时用户标识是 HMAC 假名
 - **离线**：复习队列每日预取到客户端本地，离线可刷，联网回传
 - **成本**：消化 Agent 异步批处理；对用户提问设每日额度（具体数值待定）
 - **可观测 / 管理后台**（三个看板，参考 vital `usage.service.ts` / `executions.service.ts` / `metrics.service.ts`）：

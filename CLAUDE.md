@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-Inwit — 一个「扔进去、AI 消化、催你复习」的学习伴侣。pnpm monorepo，Node 22+，全 ESM（相对导入必须带 `.js` 后缀，tsconfig NodeNext 风格，新文件保持一致）。
+Inwit — 一个「扔进去、AI 消化、催你复习」的学习伴侣。pnpm monorepo，Node 22.19+，全 ESM（相对导入必须带 `.js` 后缀，tsconfig NodeNext 风格，新文件保持一致）。
 
 ### 子系统与包结构
 

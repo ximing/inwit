@@ -71,7 +71,8 @@ describe.skipIf(!ctx.available)('expired PDF worker cannot settle a new carrier 
     execution.handler.mockImplementation(
       () => new Promise<void>((resolve, reject) => waiting.push({ resolve, reject })),
     );
-    expect(await processDueJobs()).toBe(2);
+    // run_at defaults to the database clock, which can lead the app clock.
+    expect(await processDueJobs(new Date(Date.now() + 60_000))).toBe(2);
     expect(waiting).toHaveLength(2);
     const business = await iso.db
       .select()

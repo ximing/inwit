@@ -1,118 +1,134 @@
-import { createAssistantMessageEventStream, type AssistantMessage, type Context, type JsonObject } from '@earendil-works/pi-ai';
-import type { ResolvedModel } from '../llm/pi.js';
+import {
+  ModelError,
+  type BoundModel,
+  type DialogueMessage,
+  type JsonValue,
+  type ModelResult,
+  type ProtocolMetadata,
+} from '@soiljs/models';
+import type { ResolvedModel } from '../llm/models.js';
 
 /**
- * 确定性模型替身：script 根据当前对话上下文给出下一条助手消息
- * （工具调用或最终文本），按 pi-ai 事件协议推流。用于 agent 任务测试，
- * 不经过网络与真实模型。
+ * Scripted Soil model. The script sees the dialogue Soil will send, including
+ * model-visible tool text, and returns the next result. No network.
  */
 
 export interface FakeToolCall {
   name: string;
-  /** 宽松输入；构造事件时断言为 JsonObject（测试夹具不产生非法值）。 */
   arguments: Record<string, unknown>;
 }
 
 export interface FakeReply {
   toolCalls?: FakeToolCall[];
   text?: string;
-  /** 模拟模型层错误：stopReason=error。 */
+  reasoning?: string;
+  /** Throws ModelError so the turn fails instead of verifying. */
   errorMessage?: string;
+  finishReason?: ModelResult['finishReason'];
 }
 
-export type FakeModelScript = (context: Context) => FakeReply;
+export type FakeModelScript = (messages: readonly DialogueMessage[]) => FakeReply;
+
+const PROTOCOL = 'openai-compatible/v1/chat' as const;
+const META: ProtocolMetadata = {
+  protocolId: PROTOCOL,
+  defaultBaseUrl: 'https://example.test/v1',
+  fields: {},
+  modelNotes: [],
+};
 
 let callSeq = 0;
 
-function assistantMessage(reply: FakeReply): AssistantMessage {
-  const content: AssistantMessage['content'] = [];
-  if (reply.text !== undefined) content.push({ type: 'text', text: reply.text });
-  for (const call of reply.toolCalls ?? []) {
-    callSeq += 1;
-    content.push({
-      type: 'toolCall',
-      id: `fake-call-${String(callSeq)}`,
-      name: call.name,
-      arguments: call.arguments as JsonObject,
-    });
+function jsonValue(value: unknown): JsonValue {
+  return JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
+}
+
+function resultOf(reply: FakeReply): ModelResult {
+  if (reply.errorMessage) {
+    throw new ModelError({ code: 'http_error', message: reply.errorMessage, uncertainDelivery: false });
   }
-  const isError = reply.errorMessage !== undefined;
-  const stopReason = isError ? 'error' : (reply.toolCalls?.length ?? 0) > 0 ? 'toolUse' : 'stop';
+  const toolCalls = (reply.toolCalls ?? []).map((call) => {
+    callSeq += 1;
+    return { id: `fake-call-${String(callSeq)}`, name: call.name, input: jsonValue(call.arguments) };
+  });
+  const text = reply.text ?? '';
+  const finishReason = reply.finishReason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop');
   return {
-    role: 'assistant',
-    content,
-    api: 'openai-completions',
-    provider: 'dashscope',
+    protocolId: PROTOCOL,
     model: 'fake-model',
+    text,
+    reasoningText: reply.reasoning ?? '',
+    toolCalls,
     usage: {
-      input: 10,
-      output: 5,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 15,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      completeness: 'complete',
     },
-    stopReason,
-    ...(isError ? { errorMessage: reply.errorMessage } : {}),
-    timestamp: Date.now(),
+    finishReason,
+    ...(toolCalls.length > 0 ? { continuation: { protocolId: PROTOCOL, model: 'fake-model', payload: { toolCalls: toolCalls.map((call) => call.id) } } } : {}),
+    rawResponse: null,
   };
 }
 
-/** pi-agent streamFn 替身：同步推送完整事件序列。 */
-export function fakeStreamSimple(script: FakeModelScript) {
-  return (_model: unknown, context: Context) => {
-    const stream = createAssistantMessageEventStream();
-    const message = assistantMessage(script(context));
-    stream.push({ type: 'start', partial: message });
-    message.content.forEach((part, index) => {
-      if (part.type === 'text') {
-        stream.push({ type: 'text_start', contentIndex: index, partial: message });
-        stream.push({ type: 'text_end', contentIndex: index, content: part.text, partial: message });
-      } else if (part.type === 'toolCall') {
-        stream.push({ type: 'toolcall_start', contentIndex: index, partial: message });
-        stream.push({ type: 'toolcall_end', contentIndex: index, toolCall: part, partial: message });
-      }
-    });
-    if (message.stopReason === 'error') {
-      stream.push({ type: 'error', reason: 'error', error: message });
-    } else {
-      stream.push({
-        type: 'done',
-        reason: message.stopReason as 'stop' | 'toolUse',
-        message,
-      });
-    }
-    stream.end(message);
-    return stream;
+export function fakeBoundModel(script: FakeModelScript): BoundModel {
+  return {
+    protocolId: PROTOCOL,
+    model: 'fake-model',
+    baseUrl: 'https://example.test/v1',
+    meta: META,
+    encode: () => {
+      throw new Error('fake model encode is unused');
+    },
+    replay: (continuation) => continuation.payload,
+    generate(input) {
+      return Promise.resolve(resultOf(script(input.messages)));
+    },
+    stream(input) {
+      const reply = script(input.messages);
+      const response = resultOf(reply);
+      return {
+        async *[Symbol.asyncIterator]() {
+          if (response.reasoningText) yield { type: 'reasoning.delta' as const, delta: response.reasoningText };
+          if (response.text) yield { type: 'text.delta' as const, delta: response.text };
+          for (const call of response.toolCalls) {
+            yield { type: 'tool_call.done' as const, toolCall: call };
+          }
+          yield { type: 'response.completed' as const, response };
+        },
+      };
+    },
   };
 }
 
-/** runAgentJob 的 resolveModelFor 替身返回值。 */
+/** resolveModelFor stand-in for agent job tests. */
 export function fakeResolvedModel(script: FakeModelScript): ResolvedModel {
   return {
-    models: { streamSimple: fakeStreamSimple(script) } as ResolvedModel['models'],
-    model: { id: 'fake-model', maxTokens: 8192 } as ResolvedModel['model'],
+    bound: fakeBoundModel(script),
     apiKey: 'fake-key',
     provider: 'dashscope',
     modelId: 'fake-model',
     source: 'user',
     configId: null,
+    limits: { contextWindow: 128_000, maxOutputTokens: 8192 },
+    pricing: null,
   };
 }
 
-/** 从对话上下文读取最后一个工具结果（JSON）。 */
-export function lastToolResult(context: Context): { name: string; payload: unknown } | null {
-  for (let i = context.messages.length - 1; i >= 0; i -= 1) {
-    const message = context.messages[i]!;
-    if (message.role !== 'toolResult') continue;
-    const text = message.content
-      .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
-      .map((part) => part.text)
-      .join('');
+/** The latest model-visible tool result. `output` is the text the model saw. */
+export function lastToolResult(messages: readonly DialogueMessage[]): { name: string; payload: unknown } | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (!message || message.role !== 'tool' || typeof message.content === 'string') continue;
+    const part = message.content.find((item) => item.type === 'tool_result');
+    if (!part || part.type !== 'tool_result') continue;
+    const output = part.output;
+    const text = typeof output === 'string' ? output : JSON.stringify(output);
     try {
-      return { name: message.toolName, payload: JSON.parse(text) };
+      return { name: part.name ?? '', payload: JSON.parse(text) as unknown };
     } catch {
-      return { name: message.toolName, payload: text };
+      return { name: part.name ?? '', payload: text };
     }
   }
   return null;

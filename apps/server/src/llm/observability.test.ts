@@ -1,0 +1,642 @@
+import { createHash, createHmac } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { Socket } from 'node:net';
+import { Type } from '@sinclair/typebox';
+import { ModelError, openaiCompatibleChat } from '@soiljs/models';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { cloudCommandDecision, initializeRuntime, resetRuntimeForTests, runHostTurn } from '../agent/runtime-host.js';
+import { AppError } from '../errors.js';
+import { fakeBoundModel, fakeResolvedModel } from '../testkit/fake-model.js';
+import { activeModelCalls, noteTransportDispatch, trackModel } from './model-transport.js';
+import { completeChat } from './usage.js';
+import { completeTranslation } from './translation-call.js';
+
+vi.mock('../net/public-url.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../net/public-url.js')>()),
+  assertResolvedPublic: vi.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+}));
+import {
+  ModelTrace,
+  closeObservability,
+  droppedTraceCount,
+  flushObservability,
+  initializeObservability,
+  pseudonym,
+  rememberModelSecret,
+  resetObservabilityForTests,
+  runWithModelTrace,
+  serializeTraceError,
+  traceReporterInstalled,
+  withTraceParent,
+} from './observability.js';
+
+const cloud = vi.hoisted(() => ({
+  enabled: 'false',
+  endpoint: 'http://127.0.0.1:9',
+  runtimeToken: '' as string | undefined,
+  ingestToken: '' as string | undefined,
+  userHash: '' as string | undefined,
+  jwt: 'observability-test-jwt-secret',
+}));
+
+vi.mock('../config.js', () => ({
+  config: {
+    get AF_CLOUD_ENABLED() {
+      return cloud.enabled;
+    },
+    get AF_CLOUD_ENDPOINT() {
+      return cloud.endpoint;
+    },
+    get AF_CLOUD_RUNTIME_TOKEN() {
+      return cloud.runtimeToken || undefined;
+    },
+    get AF_CLOUD_INGEST_TOKEN() {
+      return cloud.ingestToken || undefined;
+    },
+    get AF_CLOUD_USER_HASH_SECRET() {
+      return cloud.userHash || undefined;
+    },
+    get JWT_SECRET() {
+      return cloud.jwt;
+    },
+  },
+}));
+
+interface PostedTrace {
+  authorization: string | undefined;
+  url: string | undefined;
+  body: {
+    producer?: string;
+    items?: Array<{ updateId?: string; metadata?: { userId?: string }; input?: unknown; error?: unknown; spans?: unknown }>;
+  };
+}
+
+const posted: PostedTrace[] = [];
+const upgrades: string[] = [];
+const hellos: string[] = [];
+const sockets = new Set<Socket>();
+let server: Server;
+let port = 0;
+
+function decodeFrame(buffer: Buffer): string | null {
+  if (buffer.length < 2) return null;
+  const header = buffer[1];
+  if (header === undefined) return null;
+  const length = header & 0x7f;
+  let offset = 2;
+  if (length === 126) offset = 4;
+  else if (length === 127) offset = 10;
+  const payloadLength = length === 126 ? buffer.readUInt16BE(2) : length === 127 ? Number(buffer.readBigUInt64BE(2)) : length;
+  const masked = (header & 0x80) !== 0;
+  const mask = masked ? buffer.subarray(offset, offset + 4) : null;
+  if (masked) offset += 4;
+  if (buffer.length < offset + payloadLength) return null;
+  const payload = Buffer.alloc(payloadLength);
+  for (let i = 0; i < payloadLength; i += 1) {
+    const byte = buffer[offset + i] ?? 0;
+    payload[i] = mask ? byte ^ (mask[i % 4] ?? 0) : byte;
+  }
+  return payload.toString('utf8');
+}
+
+function acceptSocket(req: IncomingMessage, socket: Socket): void {
+  upgrades.push(req.url ?? '');
+  const key = req.headers['sec-websocket-key'];
+  const accept = createHash('sha1')
+    .update(`${String(key)}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+    .digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+  );
+  socket.on('data', (chunk: Buffer) => {
+    const text = decodeFrame(chunk);
+    if (!text?.includes('runtime.hello')) return;
+    hellos.push(text);
+    const ack = Buffer.from(JSON.stringify({ type: 'runtime.hello_ack' }));
+    const header = Buffer.from([0x81, ack.length]);
+    socket.write(Buffer.concat([header, ack]));
+  });
+}
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw ? (JSON.parse(raw) as PostedTrace['body']) : {};
+      posted.push({
+        authorization: req.headers.authorization,
+        url: req.url,
+        body,
+      });
+      const items = (body.items ?? []).map((item, index) => ({
+        index,
+        updateId: item.updateId,
+        status: 'accepted',
+        id: '11111111-1111-4111-8111-111111111111',
+        revision: 1,
+        duplicate: false,
+      }));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ items }));
+    });
+  });
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  server.on('upgrade', acceptSocket);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  port = address && typeof address === 'object' ? address.port : 0;
+});
+
+afterAll(async () => {
+  for (const socket of sockets) socket.destroy();
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+});
+
+afterEach(async () => {
+  posted.length = 0;
+  upgrades.length = 0;
+  hellos.length = 0;
+  cloud.enabled = 'false';
+  cloud.runtimeToken = '';
+  cloud.ingestToken = '';
+  cloud.userHash = '';
+  await resetRuntimeForTests();
+  await closeObservability();
+  resetObservabilityForTests();
+  for (const socket of sockets) socket.destroy();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function arm(channel: 'a' | 'b' | 'both' | 'off'): void {
+  cloud.enabled = channel === 'off' ? 'false' : 'true';
+  cloud.endpoint = `http://127.0.0.1:${String(port)}`;
+  cloud.runtimeToken = channel === 'a' || channel === 'both' ? 'runtime-token' : '';
+  cloud.ingestToken = channel === 'b' || channel === 'both' ? 'soil_ing_test' : '';
+}
+
+async function waitFor(check: () => boolean): Promise<void> {
+  const deadline = Date.now() + 1500;
+  while (!check() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe('dual-channel observability', () => {
+  it('opens channel A and channel B independently on the exact endpoints', async () => {
+    arm('b');
+    expect(initializeObservability('inwit-api')).toBeUndefined();
+    expect(traceReporterInstalled()).toBe(true);
+    const trace = new ModelTrace('completeChat', 'user-42', ['sk-live-secret-value-123']);
+    trace.finish('completed', { output: 'ok' });
+    await flushObservability(1500);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.url).toBe('/api/ingest/traces');
+    expect(posted[0]?.authorization).toBe('Bearer soil_ing_test');
+    expect(posted[0]?.body.producer).toBe('inwit');
+    expect(upgrades).toHaveLength(0);
+
+    await closeObservability();
+    resetObservabilityForTests();
+    posted.length = 0;
+    arm('a');
+    await initializeRuntime('inwit-worker');
+    await waitFor(() => upgrades.length > 0 && hellos.length > 0);
+    expect(upgrades[0]).toBe('/v1/connect');
+    expect(hellos[0]).toContain('"allowRemoteApproval":false');
+    expect(hellos[0]).toContain('"allowRemoteCancel":false');
+    expect(hellos[0]).toContain('"allowRemoteSteer":false');
+    expect(hellos[0]).toContain('"allowRemoteResume":false');
+    expect(traceReporterInstalled()).toBe(false);
+    expect(posted).toHaveLength(0);
+    expect(cloudCommandDecision('cloud_console')).toEqual({
+      allowed: false,
+      reason: 'cloud console commands are disabled',
+    });
+  });
+
+  it('pseudonymizes users and scrubs key values without mutating the caller payload', async () => {
+    arm('b');
+    cloud.userHash = 'hash-salt';
+    initializeObservability('inwit-api');
+    const secret = 'sk-live-secret-value-123';
+    rememberModelSecret(secret);
+    const input = { apiKey: secret, note: `token ${secret}`, password: 'other-password', email: 'person@example.com' };
+    const trace = new ModelTrace('completeChat', 'user-42', [secret]);
+    trace.annotate({ input });
+    trace.finish('failed', {
+      error: { code: 'LLM_AUTH_FAILED', message: `rejected ${secret}`, requestStage: 'dispatch', status: 401 },
+    });
+    await flushObservability(1500);
+    const wire = JSON.stringify(posted[0]?.body);
+    expect(input.note).toContain(secret);
+    expect(wire).not.toContain(secret);
+    expect(wire).not.toContain('other-password');
+    expect(wire).not.toContain('person@example.com');
+    expect(wire).toContain('[REDACTED]');
+    const expected = createHmac('sha256', 'hash-salt').update('inwit-user:user-42').digest('hex');
+    const item = posted[0]?.body.items?.[0] as { trace?: { metadata?: { userId?: string } } } | undefined;
+    expect(item?.trace?.metadata?.userId).toBe(expected);
+    expect(pseudonym('user-42')).toBe(expected);
+    cloud.userHash = '';
+    expect(pseudonym('user-42')).toBe(createHmac('sha256', cloud.jwt).update('inwit-user:user-42').digest('hex'));
+    expect(wire).not.toContain('user-42');
+  });
+
+  it('records structured preflight and post-dispatch errors, nested parents, and unique call ids', async () => {
+    const preflight = serializeTraceError(
+      {
+        code: 'VALIDATION_ERROR',
+        message: 'blocked',
+        requestStage: 'admission_rejected',
+        status: 400,
+      },
+      [],
+    );
+    expect(preflight).toMatchObject({ code: 'VALIDATION_ERROR', requestStage: 'admission_rejected', httpStatus: 400 });
+    arm('off');
+    const trace = new ModelTrace('digest', 'user-7', [], true);
+    const calls: string[] = [];
+    await runWithModelTrace(trace, async () => {
+      await withTraceParent('tool-span-1', async () => {
+        const rejected = trackModel(
+          {
+            ...fakeBoundModel(() => ({ text: 'unused' })),
+            async generate() {
+              throw new ModelError({
+                code: 'invalid_request',
+                message: 'private host',
+                uncertainDelivery: false,
+                cause: AppError.of(400, 'VALIDATION_ERROR'),
+              });
+            },
+          },
+          { provider: 'openai', modelId: 'gpt', baseUrl: 'https://example.test/v1' },
+        );
+        await expect(rejected.generate({ messages: [{ role: 'user', content: 'no' }] })).rejects.toBeInstanceOf(AppError);
+        const failed = trackModel(
+          {
+            ...fakeBoundModel(() => ({ text: 'unused' })),
+            async generate() {
+              noteTransportDispatch();
+              throw new ModelError({ code: 'network_error', message: 'dropped', uncertainDelivery: true });
+            },
+          },
+          { provider: 'openai', modelId: 'gpt', baseUrl: 'https://example.test/v1' },
+        );
+        await expect(failed.generate({ messages: [{ role: 'user', content: 'go' }] })).rejects.toMatchObject({
+          code: 'LLM_UNAVAILABLE',
+        });
+        const ok = trackModel(fakeBoundModel(() => ({ text: 'yes' })), {
+          provider: 'openai',
+          modelId: 'gpt',
+          baseUrl: 'https://example.test/v1',
+        });
+        await ok.generate({ messages: [{ role: 'user', content: 'yes' }] });
+      });
+    });
+    const generations = trace.spans.filter((span) => span.kind === 'generation');
+    expect(generations).toHaveLength(3);
+    for (const span of generations) {
+      expect(span.parentSpanId).toBe('tool-span-1');
+      const callId = (span.attributes as { callId?: string } | undefined)?.callId;
+      expect(callId).toBeTruthy();
+      calls.push(String(callId));
+    }
+    expect(new Set(calls).size).toBe(3);
+    const attributes = generations.map((span) => span.attributes as {
+      requestStage?: string;
+      deliveryState?: string;
+      physicalAttempts?: unknown[];
+    });
+    expect(attributes[0]).toMatchObject({ requestStage: 'preflight', deliveryState: 'not-sent' });
+    expect(attributes[0]?.physicalAttempts).toBeUndefined();
+    expect(attributes[1]).toMatchObject({ requestStage: 'dispatch', deliveryState: 'may-have-been-sent' });
+    expect(attributes[1]?.physicalAttempts).toHaveLength(1);
+    expect(attributes[2]).toMatchObject({ requestStage: 'response', deliveryState: 'response-received' });
+  });
+
+  it('survives an offline ingest endpoint and flushes before close', async () => {
+    const errors: unknown[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      errors.push(args);
+    });
+    cloud.enabled = 'true';
+    cloud.endpoint = 'http://127.0.0.1:9';
+    cloud.ingestToken = 'soil_ing_test';
+    initializeObservability('inwit-api');
+    const trace = new ModelTrace('completeChat', 'user-42', []);
+    trace.annotate({ input: 'OFFLINE-PROMPT-SENTINEL' });
+    trace.finish('completed', { output: 'offline' });
+    await expect(flushObservability(200)).resolves.toBeUndefined();
+    await closeObservability();
+    expect(droppedTraceCount()).toBeGreaterThan(0);
+    expect(JSON.stringify(errors)).not.toContain('OFFLINE-PROMPT-SENTINEL');
+    expect(JSON.stringify(errors)).toContain('af.trace.dropped');
+
+    resetObservabilityForTests();
+    arm('b');
+    initializeObservability('inwit-api');
+    new ModelTrace('completeChat', 'user-42', []).finish('completed', { output: 'live' });
+    await flushObservability(1500);
+    expect(posted).toHaveLength(1);
+    await closeObservability();
+    new ModelTrace('completeChat', 'user-42', []).finish('completed', { output: 'after-close' });
+    expect(posted).toHaveLength(1);
+  });
+
+  it('records real pre-dispatch failures with no physical attempt', async () => {
+    let fetches = 0;
+    const bound = trackModel(
+      openaiCompatibleChat.bind({
+        model: 'gpt-4o-mini',
+        apiKey: 'sk-test',
+        baseUrl: 'https://example.com/v1',
+        maxOutputTokens: 16,
+        fetch: async () => {
+          fetches += 1;
+          noteTransportDispatch();
+          return new Response('no', { status: 500 });
+        },
+      }),
+      { provider: 'openai', modelId: 'gpt-4o-mini', baseUrl: 'https://example.com/v1' },
+    );
+    const trace = new ModelTrace('preflight', 'user-preflight', [], true);
+    await runWithModelTrace(trace, async () => {
+      await expect(
+        bound.generate({ messages: [{ role: 'user', content: 'hi' }], maxOutputTokens: 0 }),
+      ).rejects.toBeTruthy();
+      await expect(
+        bound.generate({ messages: [{ role: 'user', content: 'hi' }], signal: AbortSignal.abort() }),
+      ).rejects.toBeTruthy();
+    });
+    expect(fetches).toBe(0);
+    const generations = trace.spans.filter((span) => span.kind === 'generation');
+    expect(generations).toHaveLength(2);
+    for (const span of generations) {
+      const attributes = span.attributes as { requestStage?: string; deliveryState?: string; physicalAttempts?: unknown };
+      expect(attributes.requestStage).toBe('preflight');
+      expect(attributes.deliveryState).toBe('not-sent');
+      expect(attributes.physicalAttempts).toBeUndefined();
+    }
+  });
+
+  it('records one generation span when a stream consumer breaks before completion', async () => {
+    const bound = trackModel(fakeBoundModel(() => ({ text: 'hello world' })), {
+      provider: 'openai',
+      modelId: 'gpt',
+      baseUrl: 'https://example.test/v1',
+    });
+    const trace = new ModelTrace('stream-break', 'user-stream', [], true);
+    await runWithModelTrace(trace, async () => {
+      const stream = bound.stream({ messages: [{ role: 'user', content: 'hi' }] });
+      for await (const event of stream) {
+        if (event.type === 'text.delta') break;
+      }
+      for await (const event of stream) {
+        if (event.type === 'text.delta') break;
+      }
+    });
+    expect(activeModelCalls().size).toBe(0);
+    const generations = trace.spans.filter((span) => span.kind === 'generation');
+    expect(generations).toHaveLength(1);
+    expect(generations[0]?.attributes).toMatchObject({
+      requestStage: 'preflight',
+      deliveryState: 'not-sent',
+    });
+  });
+
+  it('scrubs short keys, backed-up channel A events, nested keys, and huge export copies', async () => {
+    const huge = 'h'.repeat(120_000);
+    const original = { text: huge, usage: { inputTokens: 3, outputTokens: 4 } };
+    const nestedKey = 'nested-secret-key-bbbb';
+    const parentKey = 'parent-secret-key-aaaa';
+    const trace = new ModelTrace('digest', 'user-nested', [parentKey], true);
+    await runWithModelTrace(trace, async () => {
+      rememberModelSecret(nestedKey);
+      trace.add({
+        kind: 'tool',
+        spanId: 'tool-1',
+        name: 'write_card',
+        status: 'completed',
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        attributes: { businessData: original, modelPresentation: `seen ${nestedKey}` },
+      });
+    });
+    trace.finish('completed', { output: `done ${nestedKey} ${parentKey}` });
+    expect(original.text).toHaveLength(120_000);
+    const stored = JSON.stringify(trace.spans);
+    expect(stored).not.toContain(nestedKey);
+    expect(stored).not.toContain(parentKey);
+    expect(stored).not.toContain(huge);
+    expect(stored).toContain('tool-1');
+    expect(stored).toContain('inputTokens');
+    expect(stored.length).toBeLessThan(100_000);
+
+    arm('a');
+    const runtime = await initializeRuntime('inwit-api');
+    await waitFor(() => hellos.length > 0);
+    rememberModelSecret('k9Qx');
+    for (let index = 0; index < 70; index += 1) {
+      rememberModelSecret(`sk-bucket-${String(index).padStart(3, '0')}-secret`);
+    }
+    await runHostTurn({
+      model: fakeBoundModel(() => ({ toolCalls: [{ name: 'k9Qx', arguments: {} }] })),
+      provider: 'openai',
+      modelId: 'gpt',
+      pricing: null,
+      instructions: '测试',
+      prompt: '写',
+      maxIterations: 1,
+      tools: [
+        {
+          name: 'k9Qx',
+          description: '写入',
+          parameters: Type.Object({}),
+          execute: async () => ({ content: [{ type: 'text', text: 'done' }] }),
+        },
+      ],
+      trace: new ModelTrace('channel-a', 'user-a', ['k9Qx']),
+    });
+    const exported = await runtime.storage.outbox.read({ consumerId: 'cloud-console', limit: 200 });
+    const retained = await runtime.storage.outbox.read({ consumerId: 'audit-test', limit: 200 });
+    expect(JSON.stringify(exported)).not.toContain('k9Qx');
+    expect(JSON.stringify(retained)).toContain('k9Qx');
+    expect(JSON.stringify(exported)).not.toContain('sk-bucket-000-secret');
+  });
+
+  it('gives two users distinct pseudonyms and an agent to generation tree', async () => {
+    arm('b');
+    cloud.userHash = 'hash-salt';
+    initializeObservability('inwit-api');
+    const resolved = fakeResolvedModel(() => ({ text: 'pong' }));
+    resolved.bound = trackModel(resolved.bound, {
+      provider: resolved.provider,
+      modelId: resolved.modelId,
+      baseUrl: 'https://example.test/v1',
+    });
+    await completeChat('user-alpha', { messages: [{ role: 'user', content: 'hi' }] }, { resolved, executionId: 'exec-a' });
+    await completeChat('user-beta', { messages: [{ role: 'user', content: 'hi' }] }, { resolved, executionId: 'exec-b' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            id: 't',
+            choices: [{ index: 0, message: { role: 'assistant', content: '好' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    );
+    const snapshot = {
+      provider: 'openai' as const,
+      model: 'gpt-4o-mini',
+      baseUrl: 'https://api.example.com/v1',
+      configId: '00000000-0000-4000-8000-000000000001',
+      credentialVersionId: '00000000-0000-4000-8000-000000000002',
+    };
+    await completeTranslation(snapshot, 'sk-translation-secret', 'source', '', undefined, 'user-alpha');
+    await completeTranslation(snapshot, 'sk-translation-secret', 'source', '', undefined, 'user-gamma');
+    await flushObservability(1500);
+    const traces = posted.flatMap((entry) =>
+      (entry.body.items ?? []).map((item) => {
+        const raw = item as {
+          spans?: Array<{ kind?: string; spanId?: string; parentSpanId?: string | null }>;
+          trace?: { name?: string; metadata?: { userId?: string } };
+        };
+        return { name: raw.trace?.name, userId: raw.trace?.metadata?.userId, spans: raw.spans ?? [] };
+      }),
+    );
+    const alpha = createHmac('sha256', 'hash-salt').update('inwit-user:user-alpha').digest('hex');
+    const beta = createHmac('sha256', 'hash-salt').update('inwit-user:user-beta').digest('hex');
+    const gamma = createHmac('sha256', 'hash-salt').update('inwit-user:user-gamma').digest('hex');
+    const ids = traces.map((item) => item.userId);
+    expect(ids).toEqual(expect.arrayContaining([alpha, beta, gamma]));
+    expect(new Set(ids).size).toBeGreaterThanOrEqual(3);
+    expect(ids).not.toContain('user-alpha');
+    expect(traces.map((item) => item.name).sort()).toEqual([
+      'completeChat',
+      'completeChat',
+      'translation-call',
+      'translation-call',
+    ]);
+    for (const item of traces) {
+      const agent = item.spans.find((span) => span.kind === 'agent');
+      const generation = item.spans.find((span) => span.kind === 'generation');
+      expect(agent?.spanId).toBeTruthy();
+      expect(generation?.parentSpanId).toBe(agent?.spanId);
+    }
+  });
+
+  it('accepts a wide multibyte trace that per-string clipping still leaves over the item cap', async () => {
+    arm('b');
+    initializeObservability('inwit-api');
+    const originals = Array.from({ length: 12 }, (_, index) => {
+      const wide: Record<string, string | { inputTokens: number; outputTokens: number }> = {
+        text: `${'中文'.repeat(30)}😀${'h'.repeat(120_000)}`,
+        usage: { inputTokens: 10 + index, outputTokens: 2 + index },
+      };
+      for (let key = 0; key < 300; key += 1) wide[`k${String(key)}`] = `v${String(key)}`;
+      return wide;
+    });
+    const trace = new ModelTrace('digest', 'user-budget', [], true);
+    for (let index = 0; index < originals.length; index += 1) {
+      const original = originals[index];
+      if (!original) throw new Error('missing wide fixture');
+      trace.add({
+        kind: 'tool',
+        spanId: `tool-${String(index)}`,
+        name: 'write_card',
+        status: 'failed',
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        error: { message: `write failed ${String(index)}`, code: 'WRITE_FAILED' },
+        attributes: {
+          businessData: original,
+          modelPresentation: `展示${'文'.repeat(80)}😀`,
+        },
+      });
+    }
+    trace.finish('failed', { error: { message: 'trace failed', code: 'TRACE_FAILED' } });
+    await flushObservability(1500);
+    expect(droppedTraceCount()).toBe(0);
+    expect(posted.length).toBeGreaterThan(0);
+    const wire = JSON.stringify(posted[0]?.body);
+    expect(Buffer.byteLength(wire, 'utf8')).toBeLessThan(262_144);
+    expect(wire).not.toContain('too-large');
+    for (let index = 0; index < originals.length; index += 1) {
+      const original = originals[index];
+      expect(original?.text).toEqual(`${'中文'.repeat(30)}😀${'h'.repeat(120_000)}`);
+      expect(Object.keys(original ?? {})).toHaveLength(302);
+      expect(wire).toContain(`tool-${String(index)}`);
+      expect(wire).toContain(`"inputTokens":${String(10 + index)}`);
+      expect(wire).toContain('WRITE_FAILED');
+    }
+  });
+
+  it('accepts oversized trace metadata without dropping the trace or touching the caller', async () => {
+    arm('b');
+    cloud.userHash = 'hash-salt';
+    initializeObservability('inwit-api');
+    const metadata: Record<string, string> = {
+      userId: 'user-budget',
+      executionId: 'exec-keep',
+    };
+    for (let index = 0; index < 12; index += 1) metadata[`field${String(index)}`] = 'x'.repeat(24_000);
+    const trace = new ModelTrace('digest', 'user-budget', [], true);
+    trace.annotate({ metadata });
+    trace.add({
+      kind: 'generation',
+      spanId: 'gen-budget',
+      name: 'dashscope/fake-model',
+      status: 'completed',
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      attributes: {
+        callId: 'call-budget',
+        providerId: 'dashscope',
+        modelId: 'fake-model',
+        finishReason: 'stop',
+        requestStage: 'response',
+        deliveryState: 'response-received',
+        usage: { inputTokens: 11, outputTokens: 4 },
+        physicalAttempts: [{ physicalAttemptIndex: 1, usage: { inputTokens: 11, outputTokens: 4 } }],
+      },
+    });
+    trace.finish('completed');
+    await flushObservability(1500);
+    expect(droppedTraceCount()).toBe(0);
+    expect(posted).toHaveLength(1);
+    const wire = JSON.stringify(posted[0]?.body);
+    expect(Buffer.byteLength(wire, 'utf8')).toBeLessThanOrEqual(200 * 1024);
+    const item = posted[0]?.body.items?.[0] as {
+      spans?: Array<{ spanId?: string }>;
+      trace?: { metadata?: { userId?: string; executionId?: string } };
+    };
+    expect(item?.trace?.metadata?.userId).toBe(pseudonym('user-budget'));
+    expect(item?.trace?.metadata?.executionId).toBe('exec-keep');
+    expect(item?.spans?.some((span) => span.spanId === 'gen-budget')).toBe(true);
+    const agent = item?.spans?.find((span) => span.spanId !== 'gen-budget');
+    expect(agent?.spanId).toBeTruthy();
+    expect(wire).toContain('"inputTokens":11');
+    expect(wire).toContain('"outputTokens":4');
+    expect(metadata['field0']).toHaveLength(24_000);
+    expect(metadata['field11']).toBe('x'.repeat(24_000));
+    expect(metadata.userId).toBe('user-budget');
+    expect(metadata.executionId).toBe('exec-keep');
+    cloud.userHash = '';
+  });
+});

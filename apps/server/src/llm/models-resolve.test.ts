@@ -8,6 +8,9 @@ vi.mock('../config.js', () => ({
   config: {
     DASHSCOPE_API_KEY: 'system-dashscope-key-must-not-be-used',
     LLM_KEY_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    JWT_SECRET: 'models-resolve-test-jwt-secret',
+    AF_CLOUD_ENABLED: 'false',
+    AF_CLOUD_ENDPOINT: 'https://af.aimo.plus',
   },
 }));
 
@@ -45,7 +48,7 @@ vi.mock('../db/index.js', () => ({
 }));
 
 import { encryptSecret } from './crypto.js';
-import { LlmConfigUnavailableError, resolveModelFor } from './pi.js';
+import { LlmConfigUnavailableError, resolveModelFor } from './models.js';
 
 const USER_ID = 'user-1';
 const CONFIG_ID = '11111111-1111-4111-8111-111111111111';

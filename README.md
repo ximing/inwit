@@ -140,7 +140,7 @@ Inwit 把 Agent 当成产品的一部分，而不是外挂聊天窗。配置好�
 
 ## 快速开始
 
-直接使用托管版：[inwit.aimo.plus](https://inwit.aimo.plus)。要自己部署，需要 **Node 22+** 和 **pnpm 10**，数据库与检索的连接写在 `apps/server/.env`（不入库，清单见[环境变量](#环境变量)）。
+直接使用托管版：[inwit.aimo.plus](https://inwit.aimo.plus)。要自己部署，需要 **Node 22.19+** 和 **pnpm 10**，数据库与检索的连接写在 `apps/server/.env`（不入库，清单见[环境变量](#环境变量)）。
 
 ```bash
 pnpm install
@@ -287,12 +287,12 @@ pi install git:github.com/ximing/inwit
 │  服务端  Fastify 5 + drizzle-orm                         │
 │  认证 · BYOK 模型 · 文档 inbox · 复习队列 · 任务与用量     │
 ├─────────────────────────────────────────────────────────┤
-│  Agent 层（全部收敛于 pi-agent-core，不在体系外直调 LLM）  │
+│  Agent 层（@soiljs/agent 0.2.0，业务工具仍只在这一层）     │
 │  消化  扫描 inbox → 切卡 → 出题 → 挂地图                   │
 │  问答  直接提问 → 中文回答 → 自动转卡片                    │
 │  主题  整理知识地图 / 补空白 / 提议开题                    │
 │  进化  换讲法 / 拆卡 / 混淆对比 / 周报复盘                 │
-│  LLM   @earendil-works/pi-ai，对话和消化用用户自己的模型   │
+│  LLM   @soiljs/models 0.2.0，对话和消化用用户自己的模型    │
 ├─────────────────────────────────────────────────────────┤
 │  数据                                                    │
 │  PostgreSQL   业务数据 + 任务队列                         │
@@ -339,6 +339,11 @@ inwit/
 | `QDRANT_URL` `QDRANT_API_KEY` | 向量库 |
 | `MEILI_HOST` `MEILI_API_KEY` | 中文稀疏检索 |
 | `DASHSCOPE_API_KEY` | 百炼：embedding 与 rerank。对话和消化必须使用用户自己的模型配置 |
+| `AF_CLOUD_ENABLED` | 只有字面量 `true` 才向 `https://af.aimo.plus` 上报。默认 `false` |
+| `AF_CLOUD_ENDPOINT` | 观测地址，默认 `https://af.aimo.plus` |
+| `AF_CLOUD_RUNTIME_TOKEN` | 通道 A。空则关闭运行时插座，不影响通道 B |
+| `AF_CLOUD_INGEST_TOKEN` | 通道 B，`soil_ing_*` 且带 `traces:write`。空则关闭 trace 投递 |
+| `AF_CLOUD_USER_HASH_SECRET` | 可选。用户假名的 HMAC 盐；不设则用 `JWT_SECRET`，域名为 `inwit-user:<id>` |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` | 默认 `qwen3-vl-embedding` / `2560` |
 | `RERANK_MODEL` | 默认 `qwen3.7-text-rerank` |
 | `WORKER_POLL_MS` `WORKER_CLAIM_LIMIT` `WORKER_STUCK_MS` `JOB_MAX_ATTEMPTS` | 队列 |

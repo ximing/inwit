@@ -261,6 +261,7 @@ export async function processPdfTranslation(carrier: JobRow): Promise<void> {
       dispatch.sourceText,
       task.contextText,
       text => draft.push(text),
+      task.userId,
     );
     await draft.finish();
     await finish(task, token, result);

@@ -1,5 +1,5 @@
-import { Type, type Static } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type, type Static } from '@sinclair/typebox';
+import { ToolFeedbackError, type InwitTool as AgentTool } from './tool-adapter.js';
 import { CARD_LINK_TYPES, type CardLinkType, type CardAcceptance, type CardSource } from '@inwit/dto';
 import { and, count, eq, inArray, isNull } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
@@ -52,10 +52,12 @@ export interface DigestSession {
 }
 
 export function asToolError(err: unknown): never {
-  if (err instanceof OutlineError) throw new Error(err.message);
+  if (err instanceof ToolFeedbackError) throw err;
+  if (err instanceof OutlineError) throw new ToolFeedbackError(err.message);
   if (err instanceof AppError) {
     const extra = err.details === undefined ? '' : `: ${typeof err.details === 'string' ? err.details : JSON.stringify(err.details)}`;
-    throw new Error(`${err.message}${extra}`);
+    if (err.status >= 500) throw err;
+    throw new ToolFeedbackError(`${err.message}${extra}`);
   }
   throw err;
 }
@@ -88,14 +90,14 @@ export function readDocumentTool(session: DigestSession): AgentTool<typeof readD
     parameters: readDocumentSchema,
     execute: async (_id, params) => {
       if (params.documentId !== session.documentId) {
-        throw new Error('documentId does not match the job document');
+        throw new ToolFeedbackError('documentId does not match the job document');
       }
       const [row] = await getDb()
         .select()
         .from(documents)
         .where(and(eq(documents.id, session.documentId), eq(documents.userId, session.userId), isNull(documents.deletedAt)))
         .limit(1);
-      if (!row) throw new Error('document not found');
+      if (!row) throw new ToolFeedbackError('document not found');
       const { blocks } = numberedBlocksFromDoc(asPmJson(row.contentJson));
       const view = sliceNumberedDocument(blocks, {
         ...(params.fromBlock !== undefined ? { fromBlock: params.fromBlock } : {}),
@@ -145,7 +147,7 @@ export function writeCardsTool(session: DigestSession): AgentTool<typeof writeCa
         .from(documents)
         .where(and(eq(documents.id, session.documentId), eq(documents.userId, session.userId), isNull(documents.deletedAt)))
         .limit(1);
-      if (!document) throw new Error('document not found');
+      if (!document) throw new ToolFeedbackError('document not found');
 
       const created: {
         id: string;
@@ -249,8 +251,8 @@ export function writeQuestionsTool(session: DigestSession): AgentTool<typeof wri
         .from(cards)
         .where(and(eq(cards.id, params.cardId), eq(cards.userId, session.userId), isNull(cards.deletedAt)))
         .limit(1);
-      if (!card) throw new Error('card not found');
-      if (card.documentId !== session.documentId) throw new Error('card does not belong to this document');
+      if (!card) throw new ToolFeedbackError('card not found');
+      if (card.documentId !== session.documentId) throw new ToolFeedbackError('card does not belong to this document');
 
       const inserted: { id: string; type: string }[] = [];
       for (const q of params.questions) {
@@ -354,14 +356,14 @@ export function attributeTopicTool(session: DigestSession): AgentTool<typeof att
     parameters: attributeTopicSchema,
     execute: async (_id, params) => {
       if (params.documentId !== session.documentId) {
-        throw new Error('documentId does not match the job document');
+        throw new ToolFeedbackError('documentId does not match the job document');
       }
       const [document] = await getDb()
         .select()
         .from(documents)
         .where(and(eq(documents.id, session.documentId), eq(documents.userId, session.userId), isNull(documents.deletedAt)))
         .limit(1);
-      if (!document) throw new Error('document not found');
+      if (!document) throw new ToolFeedbackError('document not found');
       if (document.topicId) {
         return toolResult(
           JSON.stringify({ ok: false, reason: 'document already belongs to a topic' }),
@@ -373,7 +375,7 @@ export function attributeTopicTool(session: DigestSession): AgentTool<typeof att
         .from(topics)
         .where(and(eq(topics.id, params.topicId), eq(topics.userId, session.userId)))
         .limit(1);
-      if (!topic) throw new Error('topic not found');
+      if (!topic) throw new ToolFeedbackError('topic not found');
       if (topic.status !== 'active') {
         return toolResult(JSON.stringify({ ok: false, reason: 'topic is not active' }), { ok: false });
       }
@@ -633,7 +635,7 @@ export function setDocumentMetaTool(session: DigestSession): AgentTool<typeof se
         .from(documents)
         .where(and(eq(documents.id, session.documentId), eq(documents.userId, session.userId), isNull(documents.deletedAt)))
         .limit(1);
-      if (!row) throw new Error('document not found');
+      if (!row) throw new ToolFeedbackError('document not found');
       const written = await persistDocumentMeta({
         userId: session.userId,
         documentId: session.documentId,

@@ -85,7 +85,7 @@ export function summarizeAssistantTurn(input: {
     stop_reason: message.stopReason,
     raw_stop_reason: message.rawStopReason?.trim() ? message.rawStopReason.trim() : null,
     error: clipError(message.errorMessage),
-    prompt_tokens: nonNeg(usage.input) + nonNeg(usage.cacheRead) + nonNeg(usage.cacheWrite),
+    prompt_tokens: nonNeg(usage.input),
     completion_tokens: completionTokens,
     reasoning_tokens: reasoningTokens,
     max_tokens: maxTokens,

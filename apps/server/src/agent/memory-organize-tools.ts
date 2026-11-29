@@ -1,5 +1,5 @@
-import { Type } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type } from '@sinclair/typebox';
+import { ToolFeedbackError, type InwitTool as AgentTool } from './tool-adapter.js';
 import { and, asc, count, eq, inArray } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import { cardFeedback, memoryCollections, memoryEntries } from '../db/schema.js';
@@ -113,7 +113,7 @@ export function memoryOrganizeTools(session: OrganizeSession): AgentTool[] {
         .from(memoryCollections)
         .where(and(eq(memoryCollections.id, params.collectionId), eq(memoryCollections.userId, session.userId)))
         .limit(1);
-      if (!collection) throw new Error('集合不存在');
+      if (!collection) throw new ToolFeedbackError('集合不存在');
       const offset = params.offset ?? 0;
       const activeEntries = and(
         eq(memoryEntries.userId, session.userId),

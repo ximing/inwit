@@ -1,9 +1,8 @@
-import type { Context } from '@earendil-works/pi-ai';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../llm/pi.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../llm/pi.js')>();
+vi.mock('../llm/models.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../llm/models.js')>();
   return {
     ...original,
     resolveModelFor: async () => fakeResolvedModel(currentScript),
@@ -37,8 +36,8 @@ const describeDb = describe.skipIf(!dbCtx.available);
 
 /** 提交一次题目后收尾。 */
 function proposeScript(question: string, answer: string): FakeModelScript {
-  return (context: Context) => {
-    const last = lastToolResult(context);
+  return (messages) => {
+    const last = lastToolResult(messages);
     if (last?.name === 'submit_exercise') return { text: '已出题' };
     return { toolCalls: [{ name: 'submit_exercise', arguments: { question, answer } }] };
   };

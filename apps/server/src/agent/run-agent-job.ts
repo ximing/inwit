@@ -1,29 +1,29 @@
-import { Agent, type AgentEvent, type AgentTool } from '@earendil-works/pi-agent-core';
 import type { AgentExecutionStep, AgentExecutionTurn, AgentTurnPhase, AgentType } from '@inwit/dto';
 import type { JobRow } from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { heartbeatJob, isJobRunning } from '../jobs/heartbeat.js';
-import { LlmConfigUnavailableError, modelResponseError, resolveModelFor } from '../llm/pi.js';
+import { LlmConfigUnavailableError, modelResponseError, resolveModelFor } from '../llm/models.js';
+import { ModelTrace, runWithModelTrace } from '../llm/observability.js';
 import { logLlmUsage } from '../llm/usage.js';
 import { logger } from '../utils/logger.js';
 import { finishExecution, measureValue, saveExecutionSteps, saveExecutionTurns, startExecution, summarizeValue } from './executions.js';
+import type { HostEvent } from './host-events.js';
 import { auditMemoryToolPayload, auditMemoryToolValue, isMemoryAuditTool } from './memory-audit-logic.js';
 import { extractAssistantText, isAssistantMessage } from './messages.js';
 import { runWithAgentContext, type AgentRunContext } from './run-context.js';
+import { committedPrelude, runHostTurn, withBusinessRun, type HostTurnResult } from './runtime-host.js';
 import { AgentTerminalError } from './terminal-error.js';
+import type { InwitTool } from './tool-adapter.js';
 import { outputLimitSummary, summarizeAssistantTurn } from './turn-audit-logic.js';
 
 export { AgentTerminalError } from './terminal-error.js';
 
 const RUN_TIMEOUT_MS = 600_000;
 const HEARTBEAT_MS = 15_000;
-/** How often a running agent notices that its job left 'running'. */
 const CANCEL_PROBE_MS = 1_000;
 const DEFAULT_MAX_TURNS = 24;
 const CLOSING_TAIL_MAX = 300;
 
-/** The model's closing prose (truncated) — recorded when verify fails, so
- * "只说不做" failures show what the model said instead of calling tools. */
 function closingTextTail(messages: readonly unknown[], max = CLOSING_TAIL_MAX): string | null {
   const text = extractAssistantText(messages).replace(/\s+/g, ' ').trim();
   if (!text) return null;
@@ -36,49 +36,43 @@ export interface AgentJobRun {
   agentType: AgentType;
   systemPrompt: string;
   userPrompt: string;
-  tools: AgentTool[];
+  tools: InwitTool[];
   maxTurns?: number;
-  /** Wall clock for the agent loop. Defaults to 10 minutes. A nudge gets the same budget again. */
+  /** Wall clock for one prompt. A nudge gets the same budget again. */
   timeoutMs?: number;
-  /** Extra AsyncLocalStorage context fields (documentId / topicId). */
   context?: Partial<Pick<AgentRunContext, 'documentId' | 'topicId'>> | undefined;
-  /**
-   * Runs inside the agent context before the agent loop. Return a result
-   * summary to finish the execution as done without running the agent.
-   */
   beforeRun?: () => string | void | Promise<string | void>;
-  /**
-   * Runs after a successful agent loop; return the done result summary.
-   * Throw to fail the execution (AgentTerminalError carries its own summary).
-   */
   verify?: (input: {
-    agent: Agent;
+    messages: readonly unknown[];
     executionId: string;
     /** True when the loop was aborted and we are keeping output that already landed. */
     salvaging?: boolean;
   }) => Promise<string | null>;
-  /**
-   * Sent once when the agent loop ends normally but verify fails — gives the
-   * model one chance to finish the job in the same conversation (it still has
-   * the document in context) instead of failing the run outright.
-   */
   nudgePrompt?: string | ((err: unknown) => string);
-  /**
-   * Live model events. Called synchronously from the agent subscription so a
-   * slow listener cannot stall the stream. Conversation uses this to publish
-   * partial text and thinking.
-   */
-  onEvent?: (event: AgentEvent) => void;
-  /** Saved llm config for this turn. Omitted uses the user's default. */
+  onEvent?: (event: HostEvent) => void;
   llmConfigId?: string;
 }
 
-/**
- * Runs one agent job end to end: execution bookkeeping, model resolution,
- * step/usage recording, timeout + heartbeat, and terminal-error classification.
- * Callers supply only the domain pieces (prompts, tools, outcome verification).
- */
-export async function runAgentJob(run: AgentJobRun): Promise<void> {
+function unresolved(result: HostTurnResult, executionId: string): AppError | AgentTerminalError | null {
+  const status = result.outcome.status;
+  if (status === 'waiting_resolution' || status === 'waiting_approval' || status === 'waiting_child') {
+    const summary = `status=${status} executionId=${executionId} sessionId=${result.sessionId} turnId=${result.turnId}`;
+    return new AgentTerminalError('工具效果可能已经落地，回合停在等待处理', summary);
+  }
+  if (status === 'completed' && result.outcome.stopReason === 'content_filter') {
+    return AppError.of(502, 'LLM_UNAVAILABLE', 'content_filter');
+  }
+  if (status === 'failed' && !result.capped) {
+    return modelResponseError('error', result.outcome.error?.message ?? result.outcome.stopReason ?? '');
+  }
+  return null;
+}
+
+export function runAgentJob(run: AgentJobRun): Promise<void> {
+  return withBusinessRun(() => runAgentJobBody(run));
+}
+
+async function runAgentJobBody(run: AgentJobRun): Promise<void> {
   const { job } = run;
   const executionId = await startExecution({
     jobId: job.id,
@@ -89,6 +83,7 @@ export async function runAgentJob(run: AgentJobRun): Promise<void> {
   const turns: AgentExecutionTurn[] = [];
   let phase: AgentTurnPhase = 'run';
   let closingTail: string | null = null;
+  const pending: Promise<unknown>[] = [];
 
   try {
     await runWithAgentContext(
@@ -116,45 +111,25 @@ export async function runAgentJob(run: AgentJobRun): Promise<void> {
           }
           throw err;
         }
-        const maxTokens = typeof resolved.model.maxTokens === 'number' ? resolved.model.maxTokens : null;
+        const maxTokens = resolved.limits.maxOutputTokens;
         const toolStarted = new Map<string, { name: string; args: unknown; t: number }>();
         const maxTurns = run.maxTurns ?? DEFAULT_MAX_TURNS;
-        let turnCount = 0;
+        const messages: unknown[] = [];
+        let modelCalls = 0;
+        let sessionId: string | undefined;
+        let capped = false;
+        let turnId = '';
+        let cancelKind: 'timeout' | 'explicit' | null = null;
+        let currentAbort: AbortController | undefined;
 
-        const agent = new Agent({
-          streamFn: (model, context, options) =>
-            resolved.models.streamSimple(model, context, {
-              ...options,
-              apiKey: resolved.apiKey,
-            }),
-          getApiKey: () => resolved.apiKey,
-          initialState: {
-            systemPrompt: run.systemPrompt,
-            model: resolved.model,
-            tools: run.tools,
-          },
-          finishTurn: (turn) => {
-            // Error and aborted turns are hard exits. Counting them would change the old cap.
-            if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') return;
-            turnCount += 1;
-            if (turnCount >= maxTurns) return { action: 'end' as const };
-          },
-          toolExecution: 'sequential',
-        });
-
-        const unsubscribe = agent.subscribe(async (event: AgentEvent) => {
+        const onEvent = (event: HostEvent) => {
           run.onEvent?.(event);
           if (event.type === 'tool_execution_start') {
-            toolStarted.set(event.toolCallId, {
-              name: event.toolName,
-              args: event.args,
-              t: Date.now(),
-            });
+            toolStarted.set(event.toolCallId, { name: event.toolName, args: event.args, t: Date.now() });
             return;
           }
           if (event.type === 'tool_execution_end') {
             const started = toolStarted.get(event.toolCallId);
-            // Load/search keep the detailed projection. Organize tools use the shared walker.
             const project = (value: unknown, kind: 'args' | 'result') =>
               isMemoryAuditTool(event.toolName)
                 ? auditMemoryToolPayload(event.toolName, value, kind, event.isError)
@@ -164,50 +139,72 @@ export async function runAgentJob(run: AgentJobRun): Promise<void> {
             steps.push({
               tool: event.toolName,
               input_summary: summarizeValue(inputValue),
-              output_summary: event.isError
-                ? `error: ${summarizeValue(outputValue)}`
-                : summarizeValue(outputValue),
+              output_summary: event.isError ? `error: ${summarizeValue(outputValue)}` : summarizeValue(outputValue),
               output_chars: measureValue(event.result),
               duration_ms: started ? Math.max(0, Date.now() - started.t) : 0,
             });
-            await saveExecutionSteps(executionId, steps);
-            await heartbeatJob(job.id);
+            pending.push(
+              (async () => {
+                await saveExecutionSteps(executionId, steps);
+                await heartbeatJob(job.id);
+              })(),
+            );
             return;
           }
           if (event.type === 'message_end' && isAssistantMessage(event.message)) {
             const usage = event.message.usage;
-            const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
-            const completionTokens = usage.output;
             const turn = summarizeAssistantTurn({
               phase,
               index: turns.length,
               maxTokens,
-              message: event.message,
+              message: {
+                provider: resolved.provider,
+                model: resolved.modelId,
+                stopReason: event.message.stopReason,
+                usage: {
+                  input: usage.input ?? 0,
+                  output: usage.output ?? 0,
+                  cacheRead: usage.cacheRead ?? 0,
+                  cacheWrite: usage.cacheWrite ?? 0,
+                  totalTokens: usage.totalTokens ?? 0,
+                },
+                content: event.message.content,
+              },
             });
             turns.push(turn);
-            logger.info('agent.turn', {
-              jobId: job.id,
-              executionId,
-              agentType: run.agentType,
-              turn,
-            });
-            await saveExecutionTurns(executionId, turns);
-            await logLlmUsage({
-              userId: job.userId,
-              executionId,
-              provider: resolved.provider,
-              model: resolved.modelId,
-              capability: 'chat',
-              promptTokens,
-              completionTokens,
-              totalTokens: usage.totalTokens || promptTokens + completionTokens,
-              costEstimate: usage.cost.total,
-            });
-            await heartbeatJob(job.id);
+            logger.info('agent.turn', { jobId: job.id, executionId, agentType: run.agentType, turn });
+            pending.push(
+              (async () => {
+                await saveExecutionTurns(executionId, turns);
+                await logLlmUsage({
+                  userId: job.userId,
+                  executionId,
+                  provider: resolved.provider,
+                  model: resolved.modelId,
+                  capability: 'chat',
+                  promptTokens: usage.input,
+                  completionTokens: usage.output,
+                  totalTokens: usage.totalTokens,
+                  costEstimate: usage.cost.total,
+                  usageStatus: event.message.usageStatus,
+                });
+                await heartbeatJob(job.id);
+              })(),
+            );
           }
+        };
+
+        const trace = new ModelTrace(run.agentType, job.userId, [resolved.apiKey], true);
+        trace.annotate({
+          hostRunId: executionId,
+          metadata: {
+            jobId: job.id,
+            executionId,
+            provider: resolved.provider,
+            model: resolved.modelId,
+          },
         });
 
-        let cancelled = false;
         let sinceHeartbeat = HEARTBEAT_MS;
         const heartbeat = setInterval(() => {
           sinceHeartbeat += CANCEL_PROBE_MS;
@@ -215,103 +212,138 @@ export async function runAgentJob(run: AgentJobRun): Promise<void> {
             sinceHeartbeat = 0;
             void heartbeatJob(job.id);
           }
-          // Cooperative cancellation: deleting a document (or a manual stop)
-          // flips the row out of 'running'. Abort instead of spending more
-          // model calls. The probe is faster than the heartbeat write.
           void isJobRunning(job.id).then((running) => {
-            if (!running && !cancelled) {
-              cancelled = true;
+            if (!running && cancelKind === null) {
+              cancelKind = 'explicit';
               logger.info('agent.run_cancelled', { jobId: job.id, agentType: run.agentType });
-              agent.abort();
+              currentAbort?.abort();
             }
           });
         }, CANCEL_PROBE_MS);
         heartbeat.unref();
-        const runPrompt = async (prompt: string) => {
+
+        const runPrompt = async (prompt: string, resumePrelude?: readonly unknown[]) => {
+          const controller = new AbortController();
+          currentAbort = controller;
+          if (cancelKind === 'explicit') controller.abort();
           const timer = setTimeout(() => {
-            agent.abort();
+            if (cancelKind === null) cancelKind = 'timeout';
+            controller.abort();
           }, run.timeoutMs ?? RUN_TIMEOUT_MS);
           try {
-            await agent.prompt(prompt);
+            const result = await runHostTurn({
+              model: resolved.bound,
+              provider: resolved.provider,
+              modelId: resolved.modelId,
+              pricing: resolved.pricing,
+              instructions: run.systemPrompt,
+              prompt,
+              tools: run.tools,
+              maxIterations: Math.max(1, maxTurns - modelCalls),
+              signal: controller.signal,
+              onEvent,
+              trace,
+              pending,
+              ...(resumePrelude
+                ? { resumePrelude: resumePrelude as never }
+                : sessionId
+                  ? { sessionId }
+                  : {}),
+            });
+            messages.push(...result.messages);
+            modelCalls += result.modelCalls;
+            sessionId = result.sessionId;
+            capped = result.capped;
+            turnId = result.turnId;
+            return result;
           } finally {
             clearTimeout(timer);
           }
         };
-        try {
-          await runPrompt(run.userPrompt);
 
-          const assistant = agent.state.messages.filter(isAssistantMessage);
-          const failed = assistant.find((m) => m.stopReason === 'error' || m.stopReason === 'aborted');
-          if (failed) {
-            // Salvage: a timed-out run may already have produced its output
-            // (cards written, answer given). Verify against the domain state
-            // before failing — a passing verify settles the job as done.
-            // A cancelled run never salvages: the job row is already settled
-            // as cancelled, so there is nothing to rescue.
-            if (failed.stopReason === 'aborted' && run.verify && !cancelled) {
-              try {
-                const salvaged = await run.verify({ agent, executionId, salvaging: true });
-                await finishExecution({
-                  executionId,
-                  status: 'done',
-                  resultSummary: salvaged !== null ? `${salvaged} salvaged=1` : 'salvaged=1',
-                });
-                logger.info('agent.run_salvaged', { jobId: job.id, agentType: run.agentType });
-                return;
-              } catch {
-                // Output didn't pass verification — fall through to the timeout
-                // error, which stays retryable.
-              }
-            }
-            throw modelResponseError(failed.stopReason, failed.errorMessage ?? '');
-          }
-
-          const verifyOnce = async () => (await run.verify?.({ agent, executionId })) ?? null;
-          let resultSummary: string | null;
-          try {
+        const settleCancelled = async (result: HostTurnResult): Promise<boolean> => {
+          if (result.outcome.status !== 'cancelled') return false;
+          if (cancelKind !== 'explicit' && run.verify) {
             try {
-              resultSummary = await verifyOnce();
-            } catch (firstErr) {
-              if (cancelled) throw firstErr;
-              const nudge =
-                run.nudgePrompt === undefined
-                  ? null
-                  : typeof run.nudgePrompt === 'function'
-                    ? run.nudgePrompt(firstErr)
-                    : run.nudgePrompt;
-              if (!nudge) throw firstErr;
-              logger.info('agent.verify_nudge', {
-                jobId: job.id,
-                agentType: run.agentType,
-                error: firstErr instanceof Error ? firstErr.message : String(firstErr),
+              const salvaged = await run.verify({ messages, executionId, salvaging: true });
+              await finishExecution({
+                executionId,
+                status: 'done',
+                resultSummary: salvaged !== null ? `${salvaged} salvaged=1` : 'salvaged=1',
               });
-              phase = 'nudge';
-              await runPrompt(nudge);
-              const nudgedFail = agent.state.messages
-                .filter(isAssistantMessage)
-                .find((m) => m.stopReason === 'error' || m.stopReason === 'aborted');
-              if (nudgedFail) throw modelResponseError(nudgedFail.stopReason, nudgedFail.errorMessage ?? '');
-              resultSummary = await verifyOnce();
+              logger.info('agent.run_salvaged', { jobId: job.id, agentType: run.agentType });
+              return true;
+            } catch {
+              /* The output did not verify. The timeout stays retryable. */
             }
-          } catch (err) {
-            closingTail = closingTextTail(agent.state.messages);
-            throw err;
           }
-          await finishExecution({ executionId, status: 'done', resultSummary });
+          throw AppError.of(504, 'LLM_TIMEOUT');
+        };
+
+        try {
+          await runWithModelTrace(trace, async () => {
+            try {
+            const first = await runPrompt(run.userPrompt);
+            if (await settleCancelled(first)) {
+              trace.finish('completed', { stopReason: 'cancelled' });
+              return;
+            }
+            const blocked = unresolved(first, executionId);
+            if (blocked) throw blocked;
+
+            const verifyOnce = async () => (await run.verify?.({ messages, executionId })) ?? null;
+            let resultSummary: string | null;
+            try {
+              try {
+                resultSummary = await verifyOnce();
+              } catch (firstErr) {
+                if (cancelKind === 'explicit') throw firstErr;
+                const nudge =
+                  run.nudgePrompt === undefined
+                    ? null
+                    : typeof run.nudgePrompt === 'function'
+                      ? run.nudgePrompt(firstErr)
+                      : run.nudgePrompt;
+                if (!nudge) throw firstErr;
+                logger.info('agent.verify_nudge', {
+                  jobId: job.id,
+                  agentType: run.agentType,
+                  error: firstErr instanceof Error ? firstErr.message : String(firstErr),
+                });
+                phase = 'nudge';
+                const prelude = capped ? await committedPrelude(turnId) : undefined;
+                const nudged = await runPrompt(nudge, prelude);
+                if (await settleCancelled(nudged)) {
+                  trace.finish('completed', { stopReason: 'cancelled' });
+                  return;
+                }
+                const nudgedBlock = unresolved(nudged, executionId);
+                if (nudgedBlock) throw nudgedBlock;
+                resultSummary = await verifyOnce();
+              }
+            } catch (err) {
+              closingTail = closingTextTail(messages);
+              throw err;
+            }
+            await finishExecution({ executionId, status: 'done', resultSummary });
+            trace.finish('completed', { output: resultSummary });
+            } catch (err) {
+              trace.finish('failed', { error: err });
+              throw err;
+            }
+          });
         } finally {
           clearInterval(heartbeat);
-          unsubscribe();
+          if (pending.length > 0) await Promise.all(pending.splice(0));
         }
       },
     );
   } catch (err) {
+    if (pending.length > 0) await Promise.allSettled(pending.splice(0));
     const message = err instanceof Error ? err.message : String(err);
     const audit: string[] = [];
-    if (err instanceof AgentTerminalError && err.resultSummary !== null) {
-      audit.push(err.resultSummary);
-    } else if (steps.length > 0) {
-      audit.push(`steps=${String(steps.length)}`);
-    }
+    if (err instanceof AgentTerminalError && err.resultSummary !== null) audit.push(err.resultSummary);
+    else if (steps.length > 0) audit.push(`steps=${String(steps.length)}`);
     const limit = outputLimitSummary(turns);
     if (limit) audit.push(limit);
     if (closingTail) audit.push(`tail=${closingTail}`);

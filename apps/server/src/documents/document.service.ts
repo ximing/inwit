@@ -42,7 +42,7 @@ import {
 import { AppError } from '../errors.js';
 import { toPublicJob } from '../jobs/jobs.service.js';
 import { cancelDocumentJobs, enqueueJob } from '../jobs/queue.js';
-import { resolveModelFor } from '../llm/pi.js';
+import { resolveModelFor } from '../llm/models.js';
 import { recalculateMapNodeStatus, requireWritableMapNode } from '../maps/map.service.js';
 import { ocrPayloadForRetry } from '../ocr/ocr-logic.js';
 import { resolveOcrFor } from '../ocr/ocr.service.js';

@@ -6,8 +6,31 @@ import {
   completeResolved,
   resolveModelFor,
   type CompleteChatInput,
+  type CompleteChatResult,
   type ResolvedModel,
-} from './pi.js';
+} from './models.js';
+
+export function usageLogNumbers(entry: {
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  costEstimate?: number;
+  usageStatus?: 'known' | 'partial' | 'unknown';
+}): {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  costEstimate: number;
+  usageStatus: 'known' | 'partial' | 'unknown';
+} {
+  return {
+    promptTokens: entry.promptTokens === undefined ? 0 : entry.promptTokens,
+    completionTokens: entry.completionTokens === undefined ? 0 : entry.completionTokens,
+    totalTokens: entry.totalTokens === undefined ? 0 : entry.totalTokens,
+    costEstimate: entry.costEstimate ?? 0,
+    usageStatus: entry.usageStatus ?? 'known',
+  };
+}
 
 export async function logLlmUsage(entry: {
   userId: string;
@@ -15,10 +38,11 @@ export async function logLlmUsage(entry: {
   provider: string;
   model: string;
   capability: LlmCapability;
-  promptTokens?: number;
-  completionTokens?: number;
-  totalTokens?: number;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
   costEstimate?: number;
+  usageStatus?: 'known' | 'partial' | 'unknown';
 }): Promise<void> {
   try {
     await getDb()
@@ -29,13 +53,10 @@ export async function logLlmUsage(entry: {
         provider: entry.provider,
         model: entry.model,
         capability: entry.capability,
-        promptTokens: entry.promptTokens ?? 0,
-        completionTokens: entry.completionTokens ?? 0,
-        totalTokens: entry.totalTokens ?? 0,
-        costEstimate: entry.costEstimate ?? 0,
+        // Omitted counts stay 0 for callers that never measured. Explicit null stays null.
+        ...usageLogNumbers(entry),
       });
   } catch (err) {
-    // Usage must not mask the original LLM error.
     console.error('llm.usage.log_failed', err);
   }
 }
@@ -44,18 +65,25 @@ export async function completeChat(
   userId: string,
   input: CompleteChatInput,
   opts: { resolved?: ResolvedModel; executionId?: string | null } = {},
-): Promise<{ text: string; promptTokens: number; completionTokens: number; totalTokens: number; costEstimate: number }> {
+): Promise<CompleteChatResult> {
   const resolved = opts.resolved ?? (await resolveModelFor(userId));
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let totalTokens = 0;
+  let promptTokens: number | null = null;
+  let completionTokens: number | null = null;
+  let totalTokens: number | null = null;
   let costEstimate = 0;
+  let usageStatus: CompleteChatResult['usageStatus'] = 'unknown';
+  let measured = false;
   try {
-    const result = await completeResolved(resolved, input);
+    const result = await completeResolved(resolved, input, {
+      userId,
+      ...(opts.executionId ? { executionId: opts.executionId } : {}),
+    });
+    measured = true;
     promptTokens = result.promptTokens;
     completionTokens = result.completionTokens;
     totalTokens = result.totalTokens;
     costEstimate = result.costEstimate;
+    usageStatus = result.usageStatus;
     return result;
   } catch (err) {
     throw err instanceof AppError ? err : AppError.of(502, 'LLM_UNAVAILABLE');
@@ -70,6 +98,7 @@ export async function completeChat(
       completionTokens,
       totalTokens,
       costEstimate,
+      usageStatus: measured ? usageStatus : 'unknown',
     });
   }
 }

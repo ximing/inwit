@@ -7,7 +7,7 @@ import { getDb } from '../db/index.js';
 import { cards, documents, jobs, type CardRow, type DocumentRow } from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { enqueueJob } from '../jobs/enqueue.js';
-import { resolveModelFor } from '../llm/pi.js';
+import { resolveModelFor } from '../llm/models.js';
 import { recalculateMapNodeStatus } from '../maps/map.service.js';
 import { tryIndexOwnedDocument } from '../retrieval/document-index.js';
 import { tryIndexCard, tryIndexDocument } from '../retrieval/pipeline.js';

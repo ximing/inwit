@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-Inwit 是一个「扔进去、AI 消化、催你复习」的学习伴侣。pnpm monorepo，Node 22+，全 ESM。TypeScript 相对导入必须带 `.js` 后缀。
+Inwit 是一个「扔进去、AI 消化、催你复习」的学习伴侣。pnpm monorepo，Node 22.19+，全 ESM。TypeScript 相对导入必须带 `.js` 后缀。
 
 - `apps/server` — Fastify 5、drizzle、PostgreSQL，以及独立的 worker
 - `apps/web` — Vite、React 19、`@rabjs/react`。生产站点同时给桌面壳加载

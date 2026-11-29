@@ -1,5 +1,5 @@
-import { Type } from '@earendil-works/pi-ai';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Type } from '@sinclair/typebox';
+import type { InwitTool as AgentTool } from './tool-adapter.js';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import { documents, topics } from '../db/schema.js';

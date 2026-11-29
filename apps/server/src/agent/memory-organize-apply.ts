@@ -10,6 +10,7 @@ import {
   type MemoryCollectionRow,
 } from '../db/schema.js';
 import { logger } from '../utils/logger.js';
+import { ToolFeedbackError } from './tool-adapter.js';
 import { currentAgentRun } from './run-context.js';
 import {
   MEMORY_ACTIVE_COLLECTION_CAP,
@@ -24,7 +25,7 @@ import {
   type DirtyMemoryIndexRow,
 } from '../retrieval/memory-index-repair.js';
 
-export class RevisionRejected extends Error {
+export class RevisionRejected extends ToolFeedbackError {
   constructor(message: string) {
     super(message);
     this.name = 'RevisionRejected';

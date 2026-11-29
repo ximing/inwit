@@ -6,7 +6,7 @@
   "description": "Inwit — throw notes in; the app digests them into cards and pushes review. Coding-agent skill included.",
   "packageManager": "pnpm@10.30.3",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19"
   },
   "main": ".opencode/plugins/inwit.js",
   "keywords": [
