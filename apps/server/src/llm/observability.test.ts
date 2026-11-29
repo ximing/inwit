@@ -1,10 +1,17 @@
 import { createHash, createHmac } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { Socket } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 import { Type } from '@sinclair/typebox';
 import { ModelError, openaiCompatibleChat } from '@soiljs/models';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cloudCommandDecision, initializeRuntime, resetRuntimeForTests, runHostTurn } from '../agent/runtime-host.js';
+import {
+  cloudCommandDecision,
+  initializeRuntime,
+  resetRuntimeForTests,
+  runHostTurn,
+  setRotationThresholdForTests,
+} from '../agent/runtime-host.js';
 import { AppError } from '../errors.js';
 import { fakeBoundModel, fakeResolvedModel } from '../testkit/fake-model.js';
 import { activeModelCalls, noteTransportDispatch, trackModel } from './model-transport.js';
@@ -67,36 +74,65 @@ interface PostedTrace {
   url: string | undefined;
   body: {
     producer?: string;
+    runtimeId?: string;
+    instanceId?: string;
+    toSeq?: number;
     items?: Array<{ updateId?: string; metadata?: { userId?: string }; input?: unknown; error?: unknown; spans?: unknown }>;
   };
+}
+
+interface ProtocolFrame {
+  type?: string;
+  runtimeId?: string;
+  instanceId?: string;
+  runtimeName?: string;
+  protocolVersion?: string;
 }
 
 const posted: PostedTrace[] = [];
 const upgrades: string[] = [];
 const hellos: string[] = [];
+const frames: ProtocolFrame[] = [];
 const sockets = new Set<Socket>();
+const socketBuffers = new WeakMap<Socket, Buffer>();
 let server: Server;
 let port = 0;
 
-function decodeFrame(buffer: Buffer): string | null {
-  if (buffer.length < 2) return null;
-  const header = buffer[1];
-  if (header === undefined) return null;
-  const length = header & 0x7f;
-  let offset = 2;
-  if (length === 126) offset = 4;
-  else if (length === 127) offset = 10;
-  const payloadLength = length === 126 ? buffer.readUInt16BE(2) : length === 127 ? Number(buffer.readBigUInt64BE(2)) : length;
-  const masked = (header & 0x80) !== 0;
-  const mask = masked ? buffer.subarray(offset, offset + 4) : null;
-  if (masked) offset += 4;
-  if (buffer.length < offset + payloadLength) return null;
-  const payload = Buffer.alloc(payloadLength);
-  for (let i = 0; i < payloadLength; i += 1) {
-    const byte = buffer[offset + i] ?? 0;
-    payload[i] = mask ? byte ^ (mask[i % 4] ?? 0) : byte;
+function takeTextFrames(socket: Socket, chunk: Buffer): string[] {
+  const pending = Buffer.concat([socketBuffers.get(socket) ?? Buffer.alloc(0), chunk]);
+  const texts: string[] = [];
+  let offset = 0;
+  while (offset + 2 <= pending.length) {
+    const opcode = (pending[offset] ?? 0) & 0x0f;
+    const header = pending[offset + 1];
+    if (header === undefined) break;
+    const lengthCode = header & 0x7f;
+    let headerSize = 2;
+    let payloadLength = lengthCode;
+    if (lengthCode === 126) {
+      if (pending.length < offset + 4) break;
+      payloadLength = pending.readUInt16BE(offset + 2);
+      headerSize = 4;
+    } else if (lengthCode === 127) {
+      if (pending.length < offset + 10) break;
+      payloadLength = Number(pending.readBigUInt64BE(offset + 2));
+      headerSize = 10;
+    }
+    const masked = (header & 0x80) !== 0;
+    const maskSize = masked ? 4 : 0;
+    const start = offset + headerSize + maskSize;
+    if (pending.length < start + payloadLength) break;
+    const mask = masked ? pending.subarray(offset + headerSize, start) : null;
+    const payload = Buffer.alloc(payloadLength);
+    for (let i = 0; i < payloadLength; i += 1) {
+      const byte = pending[start + i] ?? 0;
+      payload[i] = mask ? byte ^ (mask[i % 4] ?? 0) : byte;
+    }
+    if (opcode === 0x1) texts.push(payload.toString('utf8'));
+    offset = start + payloadLength;
   }
-  return payload.toString('utf8');
+  socketBuffers.set(socket, pending.subarray(offset));
+  return texts;
 }
 
 function acceptSocket(req: IncomingMessage, socket: Socket): void {
@@ -110,12 +146,19 @@ function acceptSocket(req: IncomingMessage, socket: Socket): void {
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
   );
   socket.on('data', (chunk: Buffer) => {
-    const text = decodeFrame(chunk);
-    if (!text?.includes('runtime.hello')) return;
-    hellos.push(text);
-    const ack = Buffer.from(JSON.stringify({ type: 'runtime.hello_ack' }));
-    const header = Buffer.from([0x81, ack.length]);
-    socket.write(Buffer.concat([header, ack]));
+    for (const text of takeTextFrames(socket, chunk)) {
+      let frame: ProtocolFrame;
+      try {
+        frame = JSON.parse(text) as ProtocolFrame;
+      } catch {
+        continue;
+      }
+      frames.push(frame);
+      if (frame.type !== 'runtime.hello') continue;
+      hellos.push(text);
+      const ack = Buffer.from(JSON.stringify({ type: 'runtime.hello_ack', protocolVersion: '1' }));
+      socket.write(Buffer.concat([Buffer.from([0x81, ack.length]), ack]));
+    }
   });
 }
 
@@ -124,23 +167,36 @@ beforeAll(async () => {
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => chunks.push(chunk));
     req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8');
-      const body = raw ? (JSON.parse(raw) as PostedTrace['body']) : {};
-      posted.push({
-        authorization: req.headers.authorization,
-        url: req.url,
-        body,
-      });
-      const items = (body.items ?? []).map((item, index) => ({
-        index,
-        updateId: item.updateId,
-        status: 'accepted',
-        id: '11111111-1111-4111-8111-111111111111',
-        revision: 1,
-        duplicate: false,
-      }));
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ items }));
+      try {
+        let rawBuf = Buffer.concat(chunks);
+        if (req.headers['content-encoding'] === 'gzip') rawBuf = gunzipSync(rawBuf);
+        const raw = rawBuf.toString('utf8');
+        const body = raw ? (JSON.parse(raw) as PostedTrace['body']) : {};
+        posted.push({
+          authorization: req.headers.authorization,
+          url: req.url,
+          body,
+        });
+        if ((req.url ?? '').startsWith('/v1/ingest/events')) {
+          const ackedUpToSeq = typeof body.toSeq === 'number' ? body.toSeq : 0;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ackedUpToSeq }));
+          return;
+        }
+        const items = (body.items ?? []).map((item, index) => ({
+          index,
+          updateId: item.updateId,
+          status: 'accepted',
+          id: '11111111-1111-4111-8111-111111111111',
+          revision: 1,
+          duplicate: false,
+        }));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ items }));
+      } catch {
+        res.writeHead(400);
+        res.end();
+      }
     });
   });
   server.on('connection', (socket) => {
@@ -166,6 +222,7 @@ afterEach(async () => {
   posted.length = 0;
   upgrades.length = 0;
   hellos.length = 0;
+  frames.length = 0;
   cloud.enabled = 'false';
   cloud.runtimeToken = '';
   cloud.ingestToken = '';
@@ -185,11 +242,17 @@ function arm(channel: 'a' | 'b' | 'both' | 'off'): void {
   cloud.ingestToken = channel === 'b' || channel === 'both' ? 'soil_ing_test' : '';
 }
 
-async function waitFor(check: () => boolean): Promise<void> {
-  const deadline = Date.now() + 1500;
+async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (!check() && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+function helloAt(index: number): ProtocolFrame {
+  const raw = hellos[index];
+  if (!raw) throw new Error(`missing runtime.hello ${String(index)}`);
+  return JSON.parse(raw) as ProtocolFrame;
 }
 
 describe('dual-channel observability', () => {
@@ -211,12 +274,23 @@ describe('dual-channel observability', () => {
     posted.length = 0;
     arm('a');
     await initializeRuntime('inwit-worker');
-    await waitFor(() => upgrades.length > 0 && hellos.length > 0);
+    await waitFor(
+      () => upgrades.length > 0 && hellos.length > 0 && frames.some((frame) => frame.type === 'commands.pull_pending'),
+    );
     expect(upgrades[0]).toBe('/v1/connect');
     expect(hellos[0]).toContain('"allowRemoteApproval":false');
     expect(hellos[0]).toContain('"allowRemoteCancel":false');
     expect(hellos[0]).toContain('"allowRemoteSteer":false');
     expect(hellos[0]).toContain('"allowRemoteResume":false');
+    const hello = helloAt(0);
+    expect(hello.runtimeId).toBe('inwit-worker');
+    expect(hello.runtimeName).toBe('inwit-worker');
+    expect(hello.instanceId).toEqual(expect.any(String));
+    expect(hello.instanceId?.length).toBeGreaterThan(0);
+    expect(frames.find((frame) => frame.type === 'commands.pull_pending')).toMatchObject({
+      runtimeId: 'inwit-worker',
+      instanceId: hello.instanceId,
+    });
     expect(traceReporterInstalled()).toBe(false);
     expect(posted).toHaveLength(0);
     expect(cloudCommandDecision('cloud_console')).toEqual({
@@ -638,5 +712,100 @@ describe('dual-channel observability', () => {
     expect(metadata.userId).toBe('user-budget');
     expect(metadata.executionId).toBe('exec-keep');
     cloud.userHash = '';
+  });
+
+  it('keeps runtimeId stable and mints a new instanceId when the runtime rotates or reopens', async () => {
+    arm('a');
+    setRotationThresholdForTests(1);
+    await initializeRuntime('inwit-api');
+    await waitFor(
+      () => hellos.length > 0 && frames.some((frame) => frame.type === 'commands.pull_pending'),
+      3000,
+    );
+    const first = helloAt(0);
+    expect(first.runtimeId).toBe('inwit-api');
+    expect(first.runtimeName).toBe('inwit-api');
+    expect(first.instanceId).toEqual(expect.any(String));
+    expect(first.instanceId?.length).toBeGreaterThan(0);
+    expect(frames.find((frame) => frame.type === 'commands.pull_pending')).toMatchObject({
+      runtimeId: 'inwit-api',
+      instanceId: first.instanceId,
+    });
+
+    const turn = (prompt: string) =>
+      runHostTurn({
+        model: fakeBoundModel(() => ({ text: 'ok' })),
+        provider: 'openai',
+        modelId: 'gpt',
+        pricing: null,
+        instructions: '测试',
+        prompt,
+        maxIterations: 1,
+        tools: [],
+        trace: new ModelTrace('rotate', 'user-rot', []),
+      });
+    await turn('第一轮');
+    await turn('第二轮');
+    await waitFor(() => hellos.length >= 2, 3000);
+    const second = helloAt(1);
+    expect(second.runtimeId).toBe('inwit-api');
+    expect(second.runtimeName).toBe('inwit-api');
+    expect(second.instanceId).toEqual(expect.any(String));
+    expect(second.instanceId?.length).toBeGreaterThan(0);
+    expect(second.instanceId).not.toBe(first.instanceId);
+    const pulls = frames.filter((frame) => frame.type === 'commands.pull_pending');
+    expect(pulls.map((frame) => frame.runtimeId)).toEqual(pulls.map(() => 'inwit-api'));
+    expect(new Set(pulls.map((frame) => frame.instanceId))).toEqual(new Set([first.instanceId, second.instanceId]));
+
+    const ingests = posted.filter((entry) => entry.url === '/v1/ingest/events');
+    expect(ingests.length).toBeGreaterThan(0);
+    expect(new Set(ingests.map((entry) => entry.body.instanceId))).toEqual(
+      new Set([first.instanceId, second.instanceId]),
+    );
+    for (const entry of ingests) {
+      expect(entry.authorization).toBe('Bearer runtime-token');
+      expect(entry.body.runtimeId).toBe('inwit-api');
+      expect(entry.body.instanceId).toEqual(expect.any(String));
+      expect(entry.body.instanceId?.length).toBeGreaterThan(0);
+    }
+
+    const seen = new Set([first.instanceId, second.instanceId]);
+    await resetRuntimeForTests();
+    await closeObservability();
+    resetObservabilityForTests();
+    hellos.length = 0;
+    frames.length = 0;
+    posted.length = 0;
+    arm('a');
+    await initializeRuntime('inwit-worker');
+    await waitFor(
+      () => hellos.length > 0 && frames.some((frame) => frame.type === 'commands.pull_pending'),
+      3000,
+    );
+    const worker = helloAt(0);
+    expect(worker.runtimeId).toBe('inwit-worker');
+    expect(worker.runtimeName).toBe('inwit-worker');
+    expect(worker.instanceId).toEqual(expect.any(String));
+    expect(worker.instanceId?.length).toBeGreaterThan(0);
+    expect(seen.has(worker.instanceId)).toBe(false);
+    expect(frames.find((frame) => frame.type === 'commands.pull_pending')).toMatchObject({
+      runtimeId: 'inwit-worker',
+      instanceId: worker.instanceId,
+    });
+
+    const workerInstance = worker.instanceId;
+    await resetRuntimeForTests();
+    await closeObservability();
+    resetObservabilityForTests();
+    hellos.length = 0;
+    frames.length = 0;
+    arm('a');
+    await initializeRuntime('inwit-worker');
+    await waitFor(() => hellos.length > 0, 3000);
+    const reopened = helloAt(0);
+    expect(reopened.runtimeId).toBe('inwit-worker');
+    expect(reopened.instanceId).toEqual(expect.any(String));
+    expect(reopened.instanceId?.length).toBeGreaterThan(0);
+    expect(reopened.instanceId).not.toBe(workerInstance);
   });
 });

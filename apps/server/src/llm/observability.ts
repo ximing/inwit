@@ -85,6 +85,8 @@ function cloudConnectorOptions(runtimeName: 'inwit-api' | 'inwit-worker') {
   return {
     endpoint: config.AF_CLOUD_ENDPOINT,
     token: config.AF_CLOUD_RUNTIME_TOKEN ?? '',
+    // Stable across restarts and idle rotations. ephemeral mints a new instanceId on every open().
+    runtimeId: runtimeName,
     runtimeName,
     ephemeral: true as const,
     configuration: { mode: 'code' as const },
@@ -107,6 +109,9 @@ function wrapConnector(raw: CloudConnector): CloudConnector {
   return {
     get runtimeId() {
       return raw.runtimeId;
+    },
+    get instanceId() {
+      return raw.instanceId;
     },
     get connected() {
       return raw.connected;

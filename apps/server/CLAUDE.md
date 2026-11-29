@@ -21,7 +21,7 @@
 - **Job / Agent 异步管线**：
   - 业务 service 在数据库事务内调用 `enqueueJob(tx, { userId, type, payload })`（`src/jobs/enqueue.ts`）。
   - 独立 `worker.ts` 轮询 `jobs` 表：`recoverStuckJobs`（超时回收）→ `processDueJobs`，并按小时扫描入队周报。
-  - Job 分发至 `src/agent/`（`digest` 切卡、`chat` 问答制卡、`evolve` 卡片演化、`weekly_report` 周报等）。运行时是进程内一个 `@soiljs/agent@0.2.0` memory Runtime（`runtime-host.ts`），模型走 `@soiljs/models@0.2.0`（`llm/models.ts`）。任务队列仍在 PostgreSQL。观测双通道见 `deploy/soiljs-observability.md`。
+  - Job 分发至 `src/agent/`（`digest` 切卡、`chat` 问答制卡、`evolve` 卡片演化、`weekly_report` 周报等）。运行时是进程内一个 `@soiljs/agent@0.3.0` memory Runtime（`runtime-host.ts`），模型走 `@soiljs/models@0.3.0`（`llm/models.ts`）。任务队列仍在 PostgreSQL。观测双通道见 `deploy/soiljs-observability.md`。
   - **模型密钥边界**：对话与消化必须使用用户自己的 BYOK 模型配置；embedding（2560 维）与 rerank 使用系统百炼密钥。
 - **混合检索（`src/retrieval/`）**：Qdrant 向量召回 + Meilisearch 中文稀疏召回 → RRF 融合 → rerank。集合/索引名按 `NODE_ENV` 区分（`inwit_cards_dev` / `inwit_cards_prod`）。
 - **SM-2 复习（`src/review/`）**：核心算法在 `sm2.ts` 纯函数中；用户复习设置必须经 `mergeReviewSettings` 与默认值合并（非法值静默回落默认）。
