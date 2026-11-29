@@ -1,16 +1,46 @@
-import type { ModelUsage } from '@soiljs/models';
+import type { ModelUsage, UsageApplicability, UsageCounter } from '@soiljs/models';
 import { describe, expect, it } from 'vitest';
 import { claudeCatalogEntry, estimateTokenCost } from './model-catalog.js';
 import { usageLogNumbers } from './usage.js';
 
-function usage(partial: Partial<ModelUsage>): ModelUsage {
+/** Anthropic messages profile: every counter is applicable. */
+const CLAUDE_APPLICABILITY: Record<UsageCounter, UsageApplicability> = {
+  inputTokens: 'applicable',
+  outputTokens: 'applicable',
+  cacheReadTokens: 'applicable',
+  cacheWriteTokens: 'applicable',
+};
+
+/**
+ * Observed schema 2 usage. Completeness matches `@soiljs/models`:
+ * a null applicable counter blocks `complete`, and no numbers means `unknown`.
+ */
+function usage(
+  partial: Partial<Pick<ModelUsage, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>>,
+): ModelUsage {
+  const cells = {
+    inputTokens: partial.inputTokens ?? null,
+    outputTokens: partial.outputTokens ?? null,
+    cacheReadTokens: partial.cacheReadTokens ?? null,
+    cacheWriteTokens: partial.cacheWriteTokens ?? null,
+  };
+  let anyNumber = false;
+  let blocked = false;
+  for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const) {
+    if (cells[key] !== null) anyNumber = true;
+    else blocked = true;
+  }
   return {
-    inputTokens: null,
-    outputTokens: null,
-    cacheReadTokens: null,
-    cacheWriteTokens: null,
-    completeness: 'complete',
-    ...partial,
+    schemaVersion: 2,
+    observed: true,
+    ...cells,
+    applicability: { ...CLAUDE_APPLICABILITY },
+    basis: {
+      protocolId: 'anthropic/messages',
+      profileId: 'anthropic.messages',
+      profileVersion: 1,
+    },
+    completeness: !anyNumber ? 'unknown' : blocked ? 'partial' : 'complete',
   };
 }
 

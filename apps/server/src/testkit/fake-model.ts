@@ -4,7 +4,9 @@ import {
   type DialogueMessage,
   type JsonValue,
   type ModelResult,
+  type ModelUsage,
   type ProtocolMetadata,
+  type UsageProfile,
 } from '@soiljs/models';
 import type { ResolvedModel } from '../llm/models.js';
 
@@ -30,17 +32,70 @@ export interface FakeReply {
 export type FakeModelScript = (messages: readonly DialogueMessage[]) => FakeReply;
 
 const PROTOCOL = 'openai-compatible/v1/chat' as const;
+/** Same applicability as `@soiljs/models` `openai-compatible.chat`. */
+const USAGE_PROFILE: UsageProfile = {
+  profileId: 'openai-compatible.chat',
+  profileVersion: 1,
+  protocolId: PROTOCOL,
+  applicability: {
+    inputTokens: 'applicable',
+    outputTokens: 'applicable',
+    cacheReadTokens: 'undetermined',
+    cacheWriteTokens: 'undetermined',
+  },
+};
 const META: ProtocolMetadata = {
   protocolId: PROTOCOL,
   defaultBaseUrl: 'https://example.test/v1',
   fields: {},
   modelNotes: [],
+  usageProfile: USAGE_PROFILE,
 };
 
 let callSeq = 0;
 
 function jsonValue(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
+}
+
+const USAGE_COUNTERS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const;
+
+/**
+ * Schema 2 usage for the compatible-chat profile.
+ * Completeness follows `@soiljs/models`: unobserved is unknown, a missing
+ * applicable or undetermined counter is partial, and `not_applicable` stays null.
+ */
+export function compatibleUsage(
+  cells: Pick<ModelUsage, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
+  observed = true,
+): ModelUsage {
+  let anyNumber = false;
+  let blocked = false;
+  if (observed) {
+    for (const key of USAGE_COUNTERS) {
+      const mode = USAGE_PROFILE.applicability[key];
+      const value = cells[key];
+      if (mode === 'not_applicable') continue;
+      if (value !== null) anyNumber = true;
+      else blocked = true;
+    }
+  }
+  const completeness = !observed || !anyNumber ? 'unknown' : blocked ? 'partial' : 'complete';
+  return {
+    schemaVersion: 2,
+    observed,
+    inputTokens: observed ? cells.inputTokens : null,
+    outputTokens: observed ? cells.outputTokens : null,
+    cacheReadTokens: observed ? cells.cacheReadTokens : null,
+    cacheWriteTokens: observed ? cells.cacheWriteTokens : null,
+    applicability: { ...USAGE_PROFILE.applicability },
+    basis: {
+      protocolId: PROTOCOL,
+      profileId: USAGE_PROFILE.profileId,
+      profileVersion: 1,
+    },
+    completeness,
+  };
 }
 
 function resultOf(reply: FakeReply): ModelResult {
@@ -59,13 +114,12 @@ function resultOf(reply: FakeReply): ModelResult {
     text,
     reasoningText: reply.reasoning ?? '',
     toolCalls,
-    usage: {
+    usage: compatibleUsage({
       inputTokens: 10,
       outputTokens: 5,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
-      completeness: 'complete',
-    },
+    }),
     finishReason,
     ...(toolCalls.length > 0 ? { continuation: { protocolId: PROTOCOL, model: 'fake-model', payload: { toolCalls: toolCalls.map((call) => call.id) } } } : {}),
     rawResponse: null,

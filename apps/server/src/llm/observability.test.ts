@@ -405,7 +405,10 @@ describe('dual-channel observability', () => {
     const input = { messages: [{ role: 'user' as const, content: 'hi' }] };
     const result = await inner.generate(input);
     result.usage = {
-      inputTokens: 10, outputTokens: 5, cacheReadTokens: null, cacheWriteTokens: null, completeness: 'partial',
+      ...result.usage,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      completeness: 'partial',
     };
     const generate = vi.fn().mockResolvedValue(result);
     const bound = trackModel({ ...inner, generate }, {
@@ -417,7 +420,7 @@ describe('dual-channel observability', () => {
     });
     expect(generate).toHaveBeenCalledWith(input);
     expect(trace.spans.find((span) => span.kind === 'generation')?.attributes).toMatchObject({
-      projectionContractVersion: 1,
+      projectionContractVersion: 2,
       channelId: inner.protocolId,
       providerId: 'dashscope',
       modelId: 'qwen',
