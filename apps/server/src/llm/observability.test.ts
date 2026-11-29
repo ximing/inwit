@@ -393,12 +393,66 @@ describe('dual-channel observability', () => {
       deliveryState?: string;
       physicalAttempts?: unknown[];
     });
-    expect(attributes[0]).toMatchObject({ requestStage: 'preflight', deliveryState: 'not-sent' });
-    expect(attributes[0]?.physicalAttempts).toBeUndefined();
-    expect(attributes[1]).toMatchObject({ requestStage: 'dispatch', deliveryState: 'may-have-been-sent' });
+    expect(attributes[0]).toMatchObject({ requestStage: 'prepared', deliveryState: 'not-sent' });
+    expect(attributes[0]?.physicalAttempts).toEqual([{ physicalAttemptIndex: 1 }]);
+    expect(attributes[1]).toMatchObject({ requestStage: 'dispatched', deliveryState: 'may-have-been-sent' });
     expect(attributes[1]?.physicalAttempts).toHaveLength(1);
-    expect(attributes[2]).toMatchObject({ requestStage: 'response', deliveryState: 'response-received' });
+    expect(attributes[2]).toMatchObject({ requestStage: 'response-received', deliveryState: 'response-received' });
   });
+
+  it('projects protocol identity and partial usage without changing the result', async () => {
+    const inner = fakeBoundModel(() => ({ text: 'yes' }));
+    const input = { messages: [{ role: 'user' as const, content: 'hi' }] };
+    const result = await inner.generate(input);
+    result.usage = {
+      inputTokens: 10, outputTokens: 5, cacheReadTokens: null, cacheWriteTokens: null, completeness: 'partial',
+    };
+    const generate = vi.fn().mockResolvedValue(result);
+    const bound = trackModel({ ...inner, generate }, {
+      provider: 'dashscope', modelId: 'qwen', baseUrl: 'https://example.test/v1',
+    });
+    const trace = new ModelTrace('partial', 'user', [], true);
+    await runWithModelTrace(trace, async () => {
+      expect(await bound.generate(input)).toBe(result);
+    });
+    expect(generate).toHaveBeenCalledWith(input);
+    expect(trace.spans.find((span) => span.kind === 'generation')?.attributes).toMatchObject({
+      projectionContractVersion: 1,
+      channelId: inner.protocolId,
+      providerId: 'dashscope',
+      modelId: 'qwen',
+      usage: { ...result.usage, totalTokens: 15, source: 'provider' },
+      physicalAttempts: [{ physicalAttemptIndex: 1, usage: result.usage }],
+    });
+  });
+
+  it.each(['unknown', 'timeout', 'cancelled', 'admission'] as const)(
+    'does not invent usage for an unobserved %s attempt', async (kind) => {
+      const error = kind === 'timeout'
+        ? new ModelError({ code: 'timeout', message: 'timeout', uncertainDelivery: true })
+        : kind === 'cancelled'
+          ? new ModelError({ code: 'aborted', message: 'cancelled', uncertainDelivery: false })
+          : Object.assign(new Error(kind), kind === 'admission' ? { requestStage: 'admission_rejected' } : {});
+      const bound = trackModel({
+        ...fakeBoundModel(() => ({ text: 'unused' })),
+        async generate() {
+          if (kind === 'timeout') noteTransportDispatch();
+          throw error;
+        },
+      }, { provider: 'dashscope', modelId: 'qwen', baseUrl: 'https://example.test/v1' });
+      const trace = new ModelTrace(kind, 'user', [], true);
+      await runWithModelTrace(trace, async () => {
+        await expect(bound.generate({ messages: [] })).rejects.toBeInstanceOf(AppError);
+      });
+      const attributes = trace.spans.find((span) => span.kind === 'generation')?.attributes;
+      expect(attributes).not.toHaveProperty('usage');
+      expect(attributes).toMatchObject({
+        requestStage: kind === 'timeout' ? 'dispatched' : kind === 'admission' ? 'admission_rejected' : 'prepared',
+        deliveryState: kind === 'timeout' ? 'may-have-been-sent' : 'not-sent',
+        physicalAttempts: [{ physicalAttemptIndex: 1 }],
+      });
+    },
+  );
 
   it('survives an offline ingest endpoint and flushes before close', async () => {
     const errors: unknown[] = [];
@@ -429,7 +483,7 @@ describe('dual-channel observability', () => {
     expect(posted).toHaveLength(1);
   });
 
-  it('records real pre-dispatch failures with no physical attempt', async () => {
+  it('records pre-dispatch failures as attempts without observed usage', async () => {
     let fetches = 0;
     const bound = trackModel(
       openaiCompatibleChat.bind({
@@ -459,9 +513,9 @@ describe('dual-channel observability', () => {
     expect(generations).toHaveLength(2);
     for (const span of generations) {
       const attributes = span.attributes as { requestStage?: string; deliveryState?: string; physicalAttempts?: unknown };
-      expect(attributes.requestStage).toBe('preflight');
+      expect(attributes.requestStage).toBe('prepared');
       expect(attributes.deliveryState).toBe('not-sent');
-      expect(attributes.physicalAttempts).toBeUndefined();
+      expect(attributes.physicalAttempts).toEqual([{ physicalAttemptIndex: 1 }]);
     }
   });
 
@@ -485,7 +539,7 @@ describe('dual-channel observability', () => {
     const generations = trace.spans.filter((span) => span.kind === 'generation');
     expect(generations).toHaveLength(1);
     expect(generations[0]?.attributes).toMatchObject({
-      requestStage: 'preflight',
+      requestStage: 'prepared',
       deliveryState: 'not-sent',
     });
   });
@@ -684,7 +738,7 @@ describe('dual-channel observability', () => {
         providerId: 'dashscope',
         modelId: 'fake-model',
         finishReason: 'stop',
-        requestStage: 'response',
+        requestStage: 'response-received',
         deliveryState: 'response-received',
         usage: { inputTokens: 11, outputTokens: 4 },
         physicalAttempts: [{ physicalAttemptIndex: 1, usage: { inputTokens: 11, outputTokens: 4 } }],

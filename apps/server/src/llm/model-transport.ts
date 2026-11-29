@@ -1,3 +1,4 @@
+import { projectModelAttempt } from '@soiljs/cloud';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import {
@@ -6,7 +7,6 @@ import {
   type BoundModel,
   type ModelResult,
   type ModelStreamEvent,
-  type ModelUsage,
 } from '@soiljs/models';
 import { AppError } from '../errors.js';
 import { mapModelError, TransportAppError, type TransportStage } from './model-errors.js';
@@ -16,14 +16,6 @@ import {
   serializeTraceError,
   type ModelTrace,
 } from './observability.js';
-
-const EMPTY_USAGE: ModelUsage = {
-  inputTokens: null,
-  outputTokens: null,
-  cacheReadTokens: null,
-  cacheWriteTokens: null,
-  completeness: 'unknown',
-};
 
 export interface TrackedModelIdentity {
   provider: string;
@@ -59,30 +51,18 @@ export function noteTransportResponse(status: number): void {
   mark.statusCode = status;
 }
 
-function usagePayload(usage: ModelUsage | undefined) {
-  const value = usage ?? EMPTY_USAGE;
-  return {
-    inputTokens: value.inputTokens,
-    outputTokens: value.outputTokens,
-    cacheReadTokens: value.cacheReadTokens,
-    cacheWriteTokens: value.cacheWriteTokens,
-    completeness: value.completeness,
-  };
-}
-
 function deliveryOf(mark: DispatchMark, ok: boolean): {
   requestStage: TransportStage;
   deliveryState: 'not-sent' | 'may-have-been-sent' | 'response-received';
-  includeAttempt: boolean;
 } {
   // Hyphenated values are the trace reporter's deliveryState enum. Underscores are dropped.
   if (ok || mark.responseReceived) {
-    return { requestStage: 'response', deliveryState: 'response-received', includeAttempt: true };
+    return { requestStage: 'response', deliveryState: 'response-received' };
   }
   if (mark.dispatched) {
-    return { requestStage: 'dispatch', deliveryState: 'may-have-been-sent', includeAttempt: true };
+    return { requestStage: 'dispatch', deliveryState: 'may-have-been-sent' };
   }
-  return { requestStage: 'preflight', deliveryState: 'not-sent', includeAttempt: false };
+  return { requestStage: 'preflight', deliveryState: 'not-sent' };
 }
 
 function spanError(err: unknown, requestStage: TransportStage, statusCode: number | undefined) {
@@ -124,7 +104,7 @@ function attachTransport(err: unknown, mark: DispatchMark): AppError {
 }
 
 function recordCall(
-  identity: TrackedModelIdentity,
+  identity: TrackedModelIdentity & { protocolId: BoundModel['protocolId'] },
   callId: string,
   startedAt: string,
   mark: DispatchMark,
@@ -135,39 +115,37 @@ function recordCall(
   // callers capture the trace at entry and pass it in; generate() still reads it here.
   if (!trace) return;
   const endedAt = new Date().toISOString();
-  const usage = outcome.ok ? outcome.result.usage : EMPTY_USAGE;
   const stage = deliveryOf(mark, outcome.ok);
   const statusCode = outcome.ok
     ? mark.statusCode
     : (mark.statusCode ?? (outcome.error instanceof ModelError ? outcome.error.statusCode : undefined));
+  const admissionRejected =
+    !outcome.ok &&
+    typeof outcome.error === 'object' &&
+    outcome.error !== null &&
+    'requestStage' in outcome.error &&
+    outcome.error.requestStage === 'admission_rejected';
   trace.add({
-    kind: 'generation',
-    spanId: callId,
-    name: `${identity.provider}/${identity.modelId}`,
-    status: outcome.ok ? 'completed' : 'failed',
-    startedAt,
-    endedAt,
-    ...(outcome.ok ? {} : { error: spanError(outcome.error, stage.requestStage, statusCode) }),
-    attributes: {
+    ...projectModelAttempt({
       callId,
+      physicalAttemptIndex: 1,
+      spanId: callId,
+      name: `${identity.provider}/${identity.modelId}`,
+      status: outcome.ok ? 'completed' : 'failed',
+      startedAt,
+      endedAt,
+      model: { model: identity.modelId, protocolId: identity.protocolId },
       providerId: identity.provider,
-      modelId: identity.modelId,
-      finishReason: outcome.ok ? outcome.result.finishReason : null,
-      requestStage: stage.requestStage,
+      namespace: 'inwit',
+      requestStage: stage.requestStage === 'response'
+        ? 'response-received'
+        : stage.requestStage === 'dispatch'
+          ? 'dispatched'
+          : admissionRejected ? 'admission_rejected' : 'prepared',
       deliveryState: stage.deliveryState,
-      usage: usagePayload(usage),
-      ...(stage.includeAttempt
-        ? {
-            physicalAttempts: [
-              {
-                // Cloud ingest rejects a 0 index. One span is one physical attempt.
-                physicalAttemptIndex: 1,
-                usage: usagePayload(usage),
-              },
-            ],
-          }
-        : {}),
-    },
+      ...(outcome.ok ? { result: outcome.result } : {}),
+    }),
+    ...(outcome.ok ? {} : { error: spanError(outcome.error, stage.requestStage, statusCode) }),
   });
 }
 
@@ -191,6 +169,7 @@ function listenAbort(signal: AbortSignal | undefined, onAbort: () => void): () =
 
 /** One generation span per physical generate/stream. Does not alter the model payload. */
 export function trackModel(inner: BoundModel, identity: TrackedModelIdentity): BoundModel {
+  const attemptIdentity = { ...identity, protocolId: inner.protocolId };
   return {
     protocolId: inner.protocolId,
     model: inner.model,
@@ -206,15 +185,15 @@ export function trackModel(inner: BoundModel, identity: TrackedModelIdentity): B
       try {
         work = dispatchStorage.run(mark, () => inner.generate(input));
       } catch (err) {
-        recordCall(identity, callId, startedAt, mark, { ok: false, error: err });
+        recordCall(attemptIdentity, callId, startedAt, mark, { ok: false, error: err });
         throw attachTransport(err, mark);
       }
       try {
         const result = await trackPromise(work);
-        recordCall(identity, callId, startedAt, mark, { ok: true, result });
+        recordCall(attemptIdentity, callId, startedAt, mark, { ok: true, result });
         return result;
       } catch (err) {
-        recordCall(identity, callId, startedAt, mark, { ok: false, error: err });
+        recordCall(attemptIdentity, callId, startedAt, mark, { ok: false, error: err });
         throw attachTransport(err, mark);
       }
     },
@@ -246,10 +225,10 @@ export function trackModel(inner: BoundModel, identity: TrackedModelIdentity): B
       const recordOnce = () => {
         if (recorded) return;
         recorded = true;
-        if (failure !== undefined) recordCall(identity, callId, startedAt, mark, { ok: false, error: failure }, trace);
-        else if (completed) recordCall(identity, callId, startedAt, mark, { ok: true, result: completed }, trace);
+        if (failure !== undefined) recordCall(attemptIdentity, callId, startedAt, mark, { ok: false, error: failure }, trace);
+        else if (completed) recordCall(attemptIdentity, callId, startedAt, mark, { ok: true, result: completed }, trace);
         else {
-          recordCall(identity, callId, startedAt, mark, {
+          recordCall(attemptIdentity, callId, startedAt, mark, {
             ok: false,
             error: new ModelError({
               code: 'invalid_response',
