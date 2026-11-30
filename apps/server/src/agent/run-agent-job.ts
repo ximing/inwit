@@ -4,6 +4,11 @@ import { AppError } from '../errors.js';
 import { heartbeatJob, isJobRunning } from '../jobs/heartbeat.js';
 import { LlmConfigUnavailableError, modelResponseError, resolveModelFor } from '../llm/models.js';
 import { ModelTrace, runWithModelTrace } from '../llm/observability.js';
+import {
+  observationSessionForAgentJob,
+  observationTraceMetadata,
+  type ObservationSessionRequest,
+} from './observation-session-logic.js';
 import { logLlmUsage } from '../llm/usage.js';
 import { logger } from '../utils/logger.js';
 import { finishExecution, measureValue, saveExecutionSteps, saveExecutionTurns, startExecution, summarizeValue } from './executions.js';
@@ -41,6 +46,11 @@ export interface AgentJobRun {
   /** Wall clock for one prompt. A nudge gets the same budget again. */
   timeoutMs?: number;
   context?: Partial<Pick<AgentRunContext, 'documentId' | 'topicId'>> | undefined;
+  /**
+   * 业务入口给出的观测身份。conversation 优先按 conversationId 分组；
+   * 未传时，非对话 Agent job 按 jobId 分组。
+   */
+  observationSession?: ObservationSessionRequest;
   beforeRun?: () => string | void | Promise<string | void>;
   verify?: (input: {
     messages: readonly unknown[];
@@ -195,13 +205,23 @@ async function runAgentJobBody(run: AgentJobRun): Promise<void> {
         };
 
         const trace = new ModelTrace(run.agentType, job.userId, [resolved.apiKey], true);
+        const observation = observationSessionForAgentJob({
+          agentType: run.agentType,
+          jobId: job.id,
+          payload: job.payload,
+          requested: run.observationSession,
+        });
         trace.annotate({
           hostRunId: executionId,
+          ...(observation
+            ? { sessionNamespace: observation.sessionNamespace, sessionId: observation.sessionId }
+            : {}),
           metadata: {
             jobId: job.id,
             executionId,
             provider: resolved.provider,
             model: resolved.modelId,
+            ...observationTraceMetadata(observation, job.payload),
           },
         });
 

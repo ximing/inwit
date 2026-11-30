@@ -25,6 +25,7 @@ import {
 } from './conversation-stream-logic.js';
 import { conversationTools, type ConversationSession } from './conversation-tools.js';
 import { extractAssistantText, isAssistantMessage } from './messages.js';
+import { CONVERSATION_SESSION_NAMESPACE } from './observation-session-logic.js';
 import { runAgentJob } from './run-agent-job.js';
 
 const DRAFT_FLUSH_MS = 150;
@@ -162,6 +163,10 @@ export async function processConversation(job: JobRow): Promise<void> {
     await runAgentJob({
       job,
       agentType: 'conversation',
+      observationSession: {
+        sessionNamespace: CONVERSATION_SESSION_NAMESPACE,
+        sessionId: conversationId,
+      },
       systemPrompt: CONVERSATION_SYSTEM_PROMPT,
       userPrompt: buildConversationPrompt({
         mentions: run.mentions,

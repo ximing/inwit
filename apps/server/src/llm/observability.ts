@@ -237,6 +237,9 @@ export interface TraceFinishOptions {
 export interface TraceAnnotation {
   input?: unknown;
   output?: unknown;
+  /** 观测 Session。必须与 sessionId 成对出现，且第一次成对写入后不再被覆盖。 */
+  sessionNamespace?: string;
+  sessionId?: string;
   hostSessionId?: string;
   hostRunId?: string;
   tags?: readonly string[];
@@ -377,7 +380,10 @@ const PROTECTED_METADATA_KEYS = new Set([
   'hostRunId',
   'executionId',
   'jobId',
+  'conversationId',
+  'assistantMessageId',
   'capability',
+  'sessionNamespace',
   'sessionId',
   'turnId',
   'usage',
@@ -402,7 +408,11 @@ interface BudgetSpan {
 }
 
 interface BudgetTrace {
-  externalTraceId?: string;
+  externalTraceId?: string | undefined;
+  sessionNamespace?: string | undefined;
+  sessionId?: string | undefined;
+  hostSessionId?: string | undefined;
+  hostRunId?: string | undefined;
   input?: JsonValue;
   output?: JsonValue;
   error?: JsonValue;
@@ -594,34 +604,53 @@ function enforceTraceBudget(copy: BudgetTrace): void {
   }
 }
 
+function restoreTraceIdentity(copy: BudgetTrace, identity: BudgetTrace): void {
+  if (identity.sessionNamespace) copy.sessionNamespace = identity.sessionNamespace;
+  if (identity.sessionId) copy.sessionId = identity.sessionId;
+  if (identity.hostSessionId) copy.hostSessionId = identity.hostSessionId;
+  if (identity.hostRunId) copy.hostRunId = identity.hostRunId;
+  if (identity.externalTraceId) copy.externalTraceId = identity.externalTraceId;
+}
+
 /**
  * Shrink an export copy until its JSON fits the ingest item budget.
  * Identity, usage, and compact error codes stay. Live objects are not this copy.
+ * Top-level sessionNamespace / sessionId are restored after trimming so the
+ * ingest item still groups the trace.
  */
 function fitTraceBudget<T>(payload: T): T {
   const copy = JSON.parse(JSON.stringify(payload)) as BudgetTrace;
-  if (underBudget(copy)) return copy as T;
-  const slots = collectBudgetSlots(copy);
-  if (slots.length > 0) {
-    const optional = slots.reduce((sum, slot) => sum + slot.originalBytes, 0);
-    const allowance = Math.max(0, TRACE_FIT_TARGET - Math.max(0, jsonBytes(copy) - optional));
-    const ratio = optional > 0 ? allowance / optional : 0;
-    for (const slot of slots) {
-      slot.set(shrinkJson(slot.get(), Math.max(32, Math.floor(slot.originalBytes * ratio))));
-    }
-    if (!underBudget(copy)) {
-      const ranked = [...slots].sort((left, right) => right.originalBytes - left.originalBytes);
-      for (const slot of ranked) {
-        if (underBudget(copy)) break;
-        slot.set(capWide(slot.get(), 8));
+  const identity: BudgetTrace = {
+    externalTraceId: copy.externalTraceId,
+    sessionNamespace: copy.sessionNamespace,
+    sessionId: copy.sessionId,
+    hostSessionId: copy.hostSessionId,
+    hostRunId: copy.hostRunId,
+  };
+  if (!underBudget(copy)) {
+    const slots = collectBudgetSlots(copy);
+    if (slots.length > 0) {
+      const optional = slots.reduce((sum, slot) => sum + slot.originalBytes, 0);
+      const allowance = Math.max(0, TRACE_FIT_TARGET - Math.max(0, jsonBytes(copy) - optional));
+      const ratio = optional > 0 ? allowance / optional : 0;
+      for (const slot of slots) {
+        slot.set(shrinkJson(slot.get(), Math.max(32, Math.floor(slot.originalBytes * ratio))));
       }
-      for (const slot of ranked) {
-        if (underBudget(copy)) break;
-        slot.set(truncationMarker(slot.originalBytes, slot.get()));
+      if (!underBudget(copy)) {
+        const ranked = [...slots].sort((left, right) => right.originalBytes - left.originalBytes);
+        for (const slot of ranked) {
+          if (underBudget(copy)) break;
+          slot.set(capWide(slot.get(), 8));
+        }
+        for (const slot of ranked) {
+          if (underBudget(copy)) break;
+          slot.set(truncationMarker(slot.originalBytes, slot.get()));
+        }
       }
     }
+    if (!underBudget(copy)) enforceTraceBudget(copy);
   }
-  if (!underBudget(copy)) enforceTraceBudget(copy);
+  restoreTraceIdentity(copy, identity);
   return copy as T;
 }
 
@@ -629,6 +658,15 @@ function plainJson(value: unknown, secrets: readonly string[]): JsonValue | unde
   const bounded = boundJson(value);
   if (bounded === undefined) return undefined;
   return scrub(bounded, secrets);
+}
+
+/** Short stable business id. A half pair or an oversized value is not a Session. */
+function observationToken(value: unknown, secrets: readonly string[]): string | undefined {
+  const clean = plainJson(value, secrets);
+  if (typeof clean !== 'string') return undefined;
+  const trimmed = clean.trim();
+  if (!trimmed || trimmed.length > 128) return undefined;
+  return trimmed;
 }
 
 interface TraceFrame {
@@ -661,6 +699,8 @@ export class ModelTrace {
   private ended = false;
   private traceInput: JsonValue | undefined;
   private traceOutput: JsonValue | undefined;
+  private sessionNamespace: string | undefined;
+  private sessionId: string | undefined;
   private hostSessionId: string | undefined;
   private hostRunId: string | undefined;
   private tags = ['inwit'];
@@ -690,9 +730,18 @@ export class ModelTrace {
   annotate(fields: TraceAnnotation): void {
     if (fields.input !== undefined) this.traceInput = plainJson(fields.input, this.secrets);
     if (fields.output !== undefined) this.traceOutput = plainJson(fields.output, this.secrets);
+    // 观测身份只接受第一次成对写入。之后的 hostSessionId 仍可更新，但不能改分组。
+    if (!this.sessionNamespace && !this.sessionId && fields.sessionNamespace && fields.sessionId) {
+      const namespace = observationToken(fields.sessionNamespace, this.secrets);
+      const observedSessionId = observationToken(fields.sessionId, this.secrets);
+      if (namespace && observedSessionId) {
+        this.sessionNamespace = namespace;
+        this.sessionId = observedSessionId;
+      }
+    }
     if (fields.hostSessionId) {
-      const sessionId = plainJson(fields.hostSessionId, this.secrets);
-      if (typeof sessionId === 'string' && sessionId) this.hostSessionId = sessionId;
+      const hostSessionId = plainJson(fields.hostSessionId, this.secrets);
+      if (typeof hostSessionId === 'string' && hostSessionId) this.hostSessionId = hostSessionId;
     }
     if (fields.hostRunId) {
       const runId = plainJson(fields.hostRunId, this.secrets);
@@ -759,6 +808,9 @@ export class ModelTrace {
       status,
       startedAt: this.startedAt,
       endedAt,
+      ...(this.sessionNamespace && this.sessionId
+        ? { sessionNamespace: this.sessionNamespace, sessionId: this.sessionId }
+        : {}),
       ...(this.hostSessionId ? { hostSessionId: this.hostSessionId } : {}),
       ...(this.hostRunId ? { hostRunId: this.hostRunId } : {}),
       metadata: { ...this.metadata, userId: pseudonym(this.userId) },

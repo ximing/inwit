@@ -31,6 +31,7 @@ import {
   type ExtractShard,
   type ShardSubmission,
 } from './concept-extract-logic.js';
+import { JOB_SESSION_NAMESPACE } from './observation-session-logic.js';
 import { runAgentJob, AgentTerminalError } from './run-agent-job.js';
 import type { JobRow } from '../db/schema.js';
 
@@ -280,6 +281,10 @@ export async function processConceptExtract(job: JobRow): Promise<void> {
     await runAgentJob({
       job,
       agentType: 'concept_extract',
+      observationSession: {
+        sessionNamespace: JOB_SESSION_NAMESPACE,
+        sessionId: job.id,
+      },
       systemPrompt: SYSTEM_PROMPT,
       userPrompt,
       tools: [readNextShardTool(session), submitShardTool(session)],

@@ -865,4 +865,256 @@ describe('dual-channel observability', () => {
     expect(reopened.instanceId?.length).toBeGreaterThan(0);
     expect(reopened.instanceId).not.toBe(workerInstance);
   });
+
+  it('groups conversation turns on one session and keeps each execution its own trace', async () => {
+    arm('b');
+    initializeObservability('inwit-api');
+    const conversationId = '11111111-1111-4111-8111-111111111111';
+    const otherConversationId = '22222222-2222-4222-8222-222222222222';
+    const open = (name: string, sessionId: string, hostRunId: string, hostSessionId: string) => {
+      const trace = new ModelTrace(name, 'user-session', [], true);
+      trace.annotate({
+        sessionNamespace: 'inwit.conversation',
+        sessionId,
+        hostRunId,
+        hostSessionId,
+        metadata: { jobId: `job-${hostRunId}`, executionId: hostRunId, conversationId: sessionId },
+      });
+      trace.finish('completed', { output: hostRunId });
+      return trace.id;
+    };
+    const firstId = open('conversation', conversationId, 'exec-1', 'runtime-session-1');
+    const retryId = open('conversation', conversationId, 'exec-2', 'runtime-session-2');
+    const otherId = open('conversation', otherConversationId, 'exec-3', 'runtime-session-3');
+    await flushObservability(1500);
+    expect(droppedTraceCount()).toBe(0);
+    const traces = posted
+      .filter((entry) => entry.url === '/api/ingest/traces')
+      .flatMap((entry) => entry.body.items ?? [])
+      .map((item) => {
+        const raw = item as {
+          updateId?: string;
+          revision?: number;
+          trace?: {
+            externalTraceId?: string;
+            revision?: number;
+            updateId?: string;
+            sessionNamespace?: string;
+            sessionId?: string;
+            hostSessionId?: string;
+            hostRunId?: string;
+          };
+        };
+        return { updateId: raw.updateId, revision: raw.revision, trace: raw.trace };
+      });
+    expect(traces).toHaveLength(3);
+    const byRun = new Map(traces.map((item) => [item.trace?.hostRunId, item]));
+    const first = byRun.get('exec-1');
+    const retry = byRun.get('exec-2');
+    const other = byRun.get('exec-3');
+    expect(first?.trace).toMatchObject({
+      externalTraceId: firstId,
+      revision: 1,
+      sessionNamespace: 'inwit.conversation',
+      sessionId: conversationId,
+      hostSessionId: 'runtime-session-1',
+      hostRunId: 'exec-1',
+    });
+    expect(retry?.trace).toMatchObject({
+      externalTraceId: retryId,
+      revision: 1,
+      sessionNamespace: 'inwit.conversation',
+      sessionId: conversationId,
+      hostSessionId: 'runtime-session-2',
+      hostRunId: 'exec-2',
+    });
+    expect(other?.trace?.sessionId).toBe(otherConversationId);
+    expect(first?.trace?.externalTraceId).not.toBe(retry?.trace?.externalTraceId);
+    expect(first?.trace?.sessionId).not.toBe(first?.trace?.hostSessionId);
+    expect(first?.updateId).toBe(`${firstId}:1`);
+    expect(retry?.updateId).toBe(`${retryId}:1`);
+    expect(other?.updateId).toBe(`${otherId}:1`);
+    expect(traces.map((item) => item.revision)).toEqual([1, 1, 1]);
+  });
+
+  it('groups retries of one job on jobId and leaves another job in its own session', async () => {
+    arm('b');
+    initializeObservability('inwit-api');
+    const jobId = '55555555-5555-4555-8555-555555555555';
+    const otherJobId = '66666666-6666-4666-8666-666666666666';
+    const open = (hostRunId: string, sessionId: string) => {
+      const trace = new ModelTrace('concept_extract', 'user-session', [], true);
+      trace.annotate({
+        sessionNamespace: 'inwit.job',
+        sessionId,
+        hostRunId,
+        hostSessionId: `runtime-${hostRunId}`,
+        metadata: { jobId: sessionId, executionId: hostRunId },
+      });
+      trace.finish('completed', { output: hostRunId });
+      return trace.id;
+    };
+    const firstId = open('exec-a', jobId);
+    const retryId = open('exec-b', jobId);
+    const otherId = open('exec-c', otherJobId);
+    await flushObservability(1500);
+    const traces = posted
+      .filter((entry) => entry.url === '/api/ingest/traces')
+      .flatMap((entry) => entry.body.items ?? [])
+      .map((item) => {
+        const raw = item as {
+          trace?: {
+            externalTraceId?: string;
+            revision?: number;
+            sessionNamespace?: string;
+            sessionId?: string;
+            hostRunId?: string;
+          };
+        };
+        return raw.trace;
+      });
+    expect(traces).toHaveLength(3);
+    expect(traces.filter((item) => item?.sessionId === jobId).map((item) => item?.externalTraceId).sort()).toEqual(
+      [firstId, retryId].sort(),
+    );
+    expect(traces.find((item) => item?.externalTraceId === otherId)?.sessionId).toBe(otherJobId);
+    for (const item of traces) {
+      expect(item?.sessionNamespace).toBe('inwit.job');
+      expect(item?.revision).toBe(1);
+      expect(item?.externalTraceId).not.toBe(item?.hostRunId);
+    }
+  });
+
+  it('keeps a conversation session when a later annotate supplies a job session', async () => {
+    arm('b');
+    initializeObservability('inwit-api');
+    const trace = new ModelTrace('conversation', 'user-session', [], true);
+    trace.annotate({
+      sessionNamespace: 'inwit.conversation',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      hostSessionId: 'runtime-1',
+      hostRunId: 'exec-1',
+    });
+    trace.annotate({
+      sessionNamespace: 'inwit.job',
+      sessionId: '55555555-5555-4555-8555-555555555555',
+      hostSessionId: 'runtime-2',
+    });
+    trace.annotate({ sessionNamespace: 'inwit.job' });
+    trace.finish('completed', { output: 'kept' });
+    await flushObservability(1500);
+    const item = posted[0]?.body.items?.[0] as {
+      trace?: { sessionNamespace?: string; sessionId?: string; hostSessionId?: string; hostRunId?: string };
+    };
+    expect(item?.trace).toMatchObject({
+      sessionNamespace: 'inwit.conversation',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      hostSessionId: 'runtime-2',
+      hostRunId: 'exec-1',
+    });
+  });
+
+  it('does not invent a session for a trace that never received one', async () => {
+    arm('b');
+    initializeObservability('inwit-api');
+    const trace = new ModelTrace('translation-call', 'user-session', [], true);
+    trace.annotate({
+      hostRunId: 'exec-translate',
+      metadata: { provider: 'dashscope', model: 'qwen-plus' },
+    });
+    trace.finish('completed', { output: '译文' });
+    await flushObservability(1500);
+    const item = posted[0]?.body.items?.[0] as {
+      trace?: { sessionNamespace?: string; sessionId?: string; hostRunId?: string; name?: string };
+    };
+    expect(item?.trace?.name).toBe('translation-call');
+    expect(item?.trace?.hostRunId).toBe('exec-translate');
+    expect(item?.trace?.sessionNamespace).toBeUndefined();
+    expect(item?.trace?.sessionId).toBeUndefined();
+  });
+
+  it('keeps observation identity when the export is trimmed to the item budget', async () => {
+    arm('b');
+    cloud.userHash = 'hash-salt';
+    initializeObservability('inwit-api');
+    const conversationId = '11111111-1111-4111-8111-111111111111';
+    const assistantMessageId = '33333333-3333-4333-8333-333333333333';
+    const metadata: Record<string, string> = {
+      userId: 'user-budget',
+      jobId: '55555555-5555-4555-8555-555555555555',
+      executionId: 'exec-keep',
+      conversationId,
+      assistantMessageId,
+    };
+    for (let index = 0; index < 12; index += 1) metadata[`field${String(index)}`] = 'x'.repeat(24_000);
+    const trace = new ModelTrace('conversation', 'user-budget', [], true);
+    trace.annotate({
+      sessionNamespace: 'inwit.conversation',
+      sessionId: conversationId,
+      hostSessionId: 'runtime-budget',
+      hostRunId: 'exec-keep',
+      metadata,
+    });
+    trace.add({
+      kind: 'generation',
+      spanId: 'gen-budget',
+      name: 'dashscope/fake-model',
+      status: 'completed',
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      attributes: {
+        callId: 'call-budget',
+        providerId: 'dashscope',
+        modelId: 'fake-model',
+        finishReason: 'stop',
+        requestStage: 'response-received',
+        deliveryState: 'response-received',
+        usage: { inputTokens: 11, outputTokens: 4 },
+        physicalAttempts: [{ physicalAttemptIndex: 1, usage: { inputTokens: 11, outputTokens: 4 } }],
+      },
+    });
+    trace.finish('completed', { input: '中文'.repeat(80_000) });
+    await flushObservability(1500);
+    expect(droppedTraceCount()).toBe(0);
+    expect(posted).toHaveLength(1);
+    const wire = JSON.stringify(posted[0]?.body);
+    expect(Buffer.byteLength(wire, 'utf8')).toBeLessThanOrEqual(200 * 1024);
+    const item = posted[0]?.body.items?.[0] as {
+      revision?: number;
+      trace?: {
+        externalTraceId?: string;
+        revision?: number;
+        sessionNamespace?: string;
+        sessionId?: string;
+        hostSessionId?: string;
+        hostRunId?: string;
+        metadata?: {
+          userId?: string;
+          jobId?: string;
+          executionId?: string;
+          conversationId?: string;
+          assistantMessageId?: string;
+        };
+      };
+    };
+    expect(item?.revision).toBe(1);
+    expect(item?.trace).toMatchObject({
+      externalTraceId: trace.id,
+      revision: 1,
+      sessionNamespace: 'inwit.conversation',
+      sessionId: conversationId,
+      hostSessionId: 'runtime-budget',
+      hostRunId: 'exec-keep',
+    });
+    expect(item?.trace?.metadata).toMatchObject({
+      userId: pseudonym('user-budget'),
+      jobId: metadata.jobId,
+      executionId: 'exec-keep',
+      conversationId,
+      assistantMessageId,
+    });
+    expect(item?.trace?.sessionId).not.toBe(item?.trace?.hostSessionId);
+    expect(metadata.field0).toHaveLength(24_000);
+    cloud.userHash = '';
+  });
 });
