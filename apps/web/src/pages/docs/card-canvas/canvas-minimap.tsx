@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   minimapCenter,
   minimapFrame,
@@ -28,8 +28,26 @@ export function CanvasMinimap({
   onJump: (pan: { panX: number; panY: number }) => void;
 }) {
   const dragging = useRef(false);
-  const frame = minimapFrame({ width: layout.width, height: layout.height }, { width: MAP_W, height: MAP_H });
+  const frame = useMemo(
+    () => minimapFrame({ width: layout.width, height: layout.height }, { width: MAP_W, height: MAP_H }),
+    [layout.width, layout.height],
+  );
   const vp = minimapViewport(view, stage, frame);
+  const dots = useMemo(
+    () =>
+      layout.boxes.map((box) => (
+        <rect
+          key={box.id}
+          className={box.id === selectedId ? 'is-on' : undefined}
+          x={box.x * frame.scale + frame.offsetX}
+          y={box.y * frame.scale + frame.offsetY}
+          width={Math.max(3, box.width * frame.scale)}
+          height={Math.max(2, box.height * frame.scale)}
+          rx={1.5}
+        />
+      )),
+    [layout.boxes, frame, selectedId],
+  );
 
   const jumpTo = (event: ReactPointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -62,17 +80,7 @@ export function CanvasMinimap({
       }}
     >
       <svg width={MAP_W} height={MAP_H} aria-hidden>
-        {layout.boxes.map((box) => (
-          <rect
-            key={box.id}
-            className={box.id === selectedId ? 'is-on' : undefined}
-            x={box.x * frame.scale + frame.offsetX}
-            y={box.y * frame.scale + frame.offsetY}
-            width={Math.max(3, box.width * frame.scale)}
-            height={Math.max(2, box.height * frame.scale)}
-            rx={1.5}
-          />
-        ))}
+        {dots}
         <rect className="doc-canvas-minimap-vp" x={vp.x} y={vp.y} width={vp.width} height={vp.height} rx={3} />
       </svg>
     </div>

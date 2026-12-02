@@ -110,7 +110,7 @@ import {
   type PointerSession,
   type PointerSessionEvent,
 } from './pointer-session.js';
-import { layoutMindForest, type MindBox } from './mindmap-layout';
+import { layoutMindForest, mindRenderSet, type MindBox } from './mindmap-layout';
 import { quoteDropPlace, type QuoteDragPayload } from './mindmap-quote';
 import {
   pointerInsideRect,
@@ -463,6 +463,7 @@ export const CardCanvas = observer(function CardCanvas({
     [visible, hidden, sizes],
   );
   const boxById = useMemo(() => new Map(layout.boxes.map((box) => [box.id, box])), [layout.boxes]);
+  const renderSet = useMemo(() => mindRenderSet(layout, view, stageSize), [layout, view, stageSize]);
   const layoutRef = useRef(layout.boxes);
   layoutRef.current = layout.boxes;
 
@@ -1839,6 +1840,7 @@ export const CardCanvas = observer(function CardCanvas({
           aria-hidden
         >
           {layout.edges.map((edge) => {
+            if (!renderSet.edges.has(edge)) return null;
             const from = boxById.get(edge.from);
             const to = boxById.get(edge.to);
             if (!from || !to) return null;
@@ -1893,6 +1895,7 @@ export const CardCanvas = observer(function CardCanvas({
           />
         ) : null}
         {visible.map((member) => {
+          if (!renderSet.nodes.has(member.id) && drag?.id !== member.id) return null;
           const box = boxById.get(member.id);
           if (!box) return null;
           const dragging = drag?.id === member.id;

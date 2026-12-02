@@ -85,7 +85,7 @@ export const PaneEdit = observer(function PaneEdit({ docId }: { docId: string | 
                     annotations={service.annotations}
                     activeCardId={service.activeCardId}
                     activeAnnotationId={service.activeAnnotationId}
-                    onChange={(json) => editor.noteChange(json)}
+                    onSnapshot={(snapshot) => editor.noteSnapshot(snapshot)}
                     onSave={() => void editor.save()}
                     onUploadingChange={setMediaUploading}
                     bindHost={(host) => service.attachEditorHost(host)}

@@ -132,6 +132,34 @@ describe('EditorService autosave', () => {
     editor.destroy();
   });
 
+  it('defers ProseMirror serialization until save and reads only the latest snapshot', async () => {
+    vi.mocked(updateDocument).mockImplementation(async (id, patch) =>
+      document({
+        id,
+        contentJson: patch.contentJson ?? paragraph('原文'),
+        title: '标题',
+      }),
+    );
+    const editor = new EditorService();
+    prime(editor);
+    const first = vi.fn(() => paragraph('第一稿'));
+    const latest = vi.fn(() => paragraph('最新稿'));
+    editor.noteSnapshot(first);
+    editor.noteSnapshot(latest);
+    expect(editor.dirty).toBe(true);
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).not.toHaveBeenCalled();
+    expect(editor.draftJson).toEqual(paragraph('原文'));
+
+    await editor.save();
+
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledOnce();
+    expect(updateDocument).toHaveBeenCalledWith(ORIGINAL, { contentJson: paragraph('最新稿') });
+    expect(editor.dirty).toBe(false);
+    editor.destroy();
+  });
+
   it('updates an open document', async () => {
     vi.mocked(updateDocument).mockImplementation(async (id, patch) =>
       document({

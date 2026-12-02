@@ -36,6 +36,8 @@ export class EditorService extends Service {
    * must not adopt a new id or schedule another save into the next session.
    */
   private saveEpoch = 0;
+  /** 最新正文仍留在 ProseMirror 里；保存前才序列化，避免每次按键遍历整篇文档。 */
+  private pendingSnapshot: (() => unknown) | null = null;
   onCreated: ((doc: Document) => void) | null = null;
   onSaved:
     | ((doc: {
@@ -73,6 +75,7 @@ export class EditorService extends Service {
 
   /** Draft body differs from the saved body. Title is separate. */
   get bodyDirty(): boolean {
+    if (raw(this).pendingSnapshot) return true;
     return this._bodyDiffers();
   }
 
@@ -103,6 +106,7 @@ export class EditorService extends Service {
     const json = clonePmJson(doc.contentJson);
     const self = raw(this);
     if (jsonEqual(json, self.lastSavedJson) && jsonEqual(json, self.draftJson)) return;
+    self.pendingSnapshot = null;
     this.preserveViewport = true;
     this.lastSavedJson = json;
     this.draftJson = clonePmJson(json);
@@ -212,8 +216,23 @@ export class EditorService extends Service {
   }
 
   noteChange(json: unknown): void {
+    this.pendingSnapshot = null;
     this.draftJson = asPmJson(json);
     this.noteDirty();
+  }
+
+  /** 编辑器事务只登记一次快照读取；连续输入合并成保存前的一次 getJSON。 */
+  noteSnapshot(snapshot: () => unknown): void {
+    this.pendingSnapshot = snapshot;
+    this.noteDirty();
+  }
+
+  private flushSnapshot(): void {
+    const self = raw(this);
+    const snapshot = self.pendingSnapshot;
+    if (!snapshot) return;
+    self.draftJson = asPmJson(snapshot());
+    self.pendingSnapshot = null;
   }
 
   setTopicId(topicId: string | null): void {
@@ -284,6 +303,7 @@ export class EditorService extends Service {
 
   private async persist(): Promise<void> {
     if (!this.canAutosave()) return;
+    this.flushSnapshot();
     const epoch = this.saveEpoch;
     const documentId = this.id;
     this.clearTimer();
@@ -377,6 +397,7 @@ export class EditorService extends Service {
 
   private invalidateSave(): number {
     this.saveEpoch += 1;
+    this.pendingSnapshot = null;
     this.clearTimer();
     return this.saveEpoch;
   }

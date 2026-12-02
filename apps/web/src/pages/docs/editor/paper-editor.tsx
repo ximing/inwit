@@ -21,7 +21,7 @@ import {
   stripEntityMarksFromSlice,
   type DocEditorHost,
 } from '@/lib/entity-marks';
-import { asPmJson, clonePmJson } from '@/lib/pm-doc';
+import { asPmJson } from '@/lib/pm-doc';
 import { putPresigned } from '@/lib/presign-put';
 import { AssetUrlsService } from '@/services/asset-urls.service';
 import { DialogService, PROMPT_EXTRA } from '@/services/dialog.service';
@@ -110,7 +110,7 @@ type PaperEditorProps = {
   annotations?: Annotation[];
   activeCardId?: string | null;
   activeAnnotationId?: string | null;
-  onChange: (json: ReturnType<typeof asPmJson>) => void;
+  onSnapshot: (snapshot: () => ReturnType<typeof asPmJson>) => void;
   onSave: () => void;
   /** 图片、视频或粘贴转存进行中。顶栏与保存状态共用这一处提示。 */
   onUploadingChange?: (uploading: boolean) => void;
@@ -129,7 +129,7 @@ export const PaperEditor = observer(function PaperEditor({
   annotations = [],
   activeCardId = null,
   activeAnnotationId = null,
-  onChange,
+  onSnapshot,
   onSave,
   onUploadingChange,
   onAnchorClick,
@@ -140,7 +140,7 @@ export const PaperEditor = observer(function PaperEditor({
   const assetUrls = useService(AssetUrlsService);
   const dialog = useService(DialogService);
   const find = useService(DocFindService);
-  const onChangeRef = useRef(onChange);
+  const onSnapshotRef = useRef(onSnapshot);
   const onSaveRef = useRef(onSave);
   const onAnchorClickRef = useRef(onAnchorClick);
   const onAnnotationClickRef = useRef(onAnnotationClick);
@@ -157,7 +157,7 @@ export const PaperEditor = observer(function PaperEditor({
   const uploadingRef = useRef(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
-  onChangeRef.current = onChange;
+  onSnapshotRef.current = onSnapshot;
   onSaveRef.current = onSave;
   onAnchorClickRef.current = onAnchorClick;
   onAnnotationClickRef.current = onAnnotationClick;
@@ -406,7 +406,7 @@ export const PaperEditor = observer(function PaperEditor({
       },
     },
     onUpdate: ({ editor: instance }) => {
-      onChangeRef.current(clonePmJson(instance.getJSON()));
+      onSnapshotRef.current(() => asPmJson(instance.getJSON()));
     },
   });
   editorRef.current = editor ?? null;

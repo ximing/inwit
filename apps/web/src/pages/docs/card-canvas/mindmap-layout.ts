@@ -144,3 +144,66 @@ export function layoutMindForest(nodes: readonly MindNode[], gap: MindGap = MIND
     height,
   };
 }
+
+export type MindCamera = { panX: number; panY: number; zoom: number };
+export type MindStage = { width: number; height: number };
+export type MindRenderSet = {
+  nodes: ReadonlySet<string>;
+  edges: ReadonlySet<MindLayout['edges'][number]>;
+};
+
+function intersects(
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+  viewport: { left: number; top: number; right: number; bottom: number },
+): boolean {
+  return right >= viewport.left && left <= viewport.right && bottom >= viewport.top && top <= viewport.bottom;
+}
+
+/**
+ * 只画视口附近的节点和边。overscan 是屏幕像素，避免平移时节点在边缘突然弹出。
+ * 两端都在视口外的长边仍按包围盒保留，否则穿过视口的连线会断掉。
+ */
+export function mindRenderSet(
+  layout: MindLayout,
+  view: MindCamera,
+  stage: MindStage,
+  overscan = 240,
+): MindRenderSet {
+  if (stage.width < 40 || stage.height < 40 || !Number.isFinite(view.zoom) || view.zoom <= 0) {
+    return { nodes: new Set(), edges: new Set() };
+  }
+  const pad = overscan / view.zoom;
+  const viewport = {
+    left: -view.panX / view.zoom - pad,
+    top: -view.panY / view.zoom - pad,
+    right: (stage.width - view.panX) / view.zoom + pad,
+    bottom: (stage.height - view.panY) / view.zoom + pad,
+  };
+  const nodes = new Set<string>();
+  const byId = new Map<string, MindBox>();
+  for (const box of layout.boxes) {
+    byId.set(box.id, box);
+    if (intersects(box.x, box.y, box.x + box.width, box.y + box.height, viewport)) nodes.add(box.id);
+  }
+  const edges = new Set<MindLayout['edges'][number]>();
+  for (const edge of layout.edges) {
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!from || !to) continue;
+    if (
+      intersects(
+        Math.min(from.x, to.x),
+        Math.min(from.y, to.y),
+        Math.max(from.x + from.width, to.x + to.width),
+        Math.max(from.y + from.height, to.y + to.height),
+        viewport,
+      )
+    ) {
+      edges.add(edge);
+    }
+  }
+  return { nodes, edges };
+}

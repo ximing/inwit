@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutMindForest, type MindGap, type MindNode } from './mindmap-layout';
+import { layoutMindForest, mindRenderSet, type MindGap, type MindLayout, type MindNode } from './mindmap-layout';
 
 const gap: MindGap = { x: 50, y: 10, tree: 40, pad: 0 };
 
@@ -71,5 +71,52 @@ describe('layoutMindForest', () => {
     expect(layout.edges).toHaveLength(1);
     const [first, second] = layout.boxes;
     if (first && second) expect(overlaps(first, second)).toBe(false);
+  });
+});
+
+describe('mindRenderSet', () => {
+  const layout: MindLayout = {
+    boxes: [
+      { id: 'near', x: 20, y: 20, width: 100, height: 60 },
+      { id: 'far', x: 5000, y: 20, width: 100, height: 60 },
+    ],
+    edges: [],
+    width: 5100,
+    height: 100,
+  };
+
+  it('keeps only nodes near the camera and follows panning', () => {
+    const stage = { width: 800, height: 600 };
+    const first = mindRenderSet(layout, { panX: 0, panY: 0, zoom: 1 }, stage, 100);
+    expect([...first.nodes]).toEqual(['near']);
+    const panned = mindRenderSet(layout, { panX: -4500, panY: 0, zoom: 1 }, stage, 100);
+    expect([...panned.nodes]).toEqual(['far']);
+  });
+
+  it('retains a long edge crossing the viewport even when both endpoints are outside', () => {
+    const edge = { from: 'left', to: 'right' };
+    const crossed: MindLayout = {
+      boxes: [
+        { id: 'left', x: -1000, y: 20, width: 100, height: 60 },
+        { id: 'right', x: 1000, y: 20, width: 100, height: 60 },
+      ],
+      edges: [edge],
+      width: 1200,
+      height: 100,
+    };
+    const rendered = mindRenderSet(
+      crossed,
+      { panX: 0, panY: 0, zoom: 1 },
+      { width: 800, height: 600 },
+      0,
+    );
+    expect(rendered.nodes.size).toBe(0);
+    expect(rendered.edges.has(edge)).toBe(true);
+  });
+
+  it('waits for a usable stage size before mounting the forest', () => {
+    const rendered = mindRenderSet(layout, { panX: 0, panY: 0, zoom: 1 }, { width: 0, height: 0 });
+    expect(rendered.nodes.size).toBe(0);
+    expect(rendered.edges.size).toBe(0);
   });
 });
