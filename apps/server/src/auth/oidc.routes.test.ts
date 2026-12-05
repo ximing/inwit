@@ -300,7 +300,7 @@ describe('oidc routes', () => {
     expect(mem.users[0]?.passwordHash).toBeNull();
   });
 
-  it('does not attach a colliding email to the existing user', async () => {
+  it('attaches a colliding email to the existing user', async () => {
     enable();
     mem.users.push({
       id: 'existing',
@@ -324,9 +324,13 @@ describe('oidc routes', () => {
       headers: { cookie: `inwit_oidc=${encodeURIComponent(app.signCookie(JSON.stringify(tx)))}` },
     });
     expect(res.statusCode).toBe(302);
-    expect(String(res.headers.location)).toContain('oidc_error=OIDC_EMAIL_CONFLICT');
+    expect(String(res.headers.location)).toBe('http://localhost:5190/');
     expect(mem.users).toHaveLength(1);
-    expect(mem.identities).toHaveLength(0);
+    expect(mem.users[0]?.passwordHash).toBe('hash');
+    expect(mem.users[0]?.displayName).toBe('Old');
+    expect(mem.identities).toEqual([
+      expect.objectContaining({ userId: 'existing', issuer: ISSUER, sub: 'sub-1' }),
+    ]);
   });
 
   it('sends an anonymous bind back to login', async () => {
