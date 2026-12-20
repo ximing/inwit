@@ -4,7 +4,7 @@
 | --- | --- |
 | 作者 | 待定 |
 | 日期 | 2026-11-19 |
-| 状态 | Draft |
+| 状态 | Draft。2026-12-20 起桌面壳也显示「使用统一账号登录」 |
 | 落点 | `docs/design/oidc-login.md` |
 | 范围 | 设计。不创建 Keycloak client，不连接数据库，不写入任何 secret |
 
@@ -68,7 +68,7 @@ Inwit 今天只认自己的会话：邮箱密码登录后签发 `inwit_at` / `in
 - 不实现 Keycloak 管理后台，不调用 `registration_endpoint`，不打开自助注册。
 - 不替换 PAT，不让 `/api/**` 业务路由接受 Keycloak JWT，也不接受 audience `super-agent-api`。
 - 不启用 ROPC（密码模式）或 implicit。
-- 不在 v1 做 RP-initiated logout、解绑、或给 JIT 用户补设本地密码。不在 Tauri 壳显示「使用统一账号登录」，也不在 v1 的 WebView 里为 OIDC 强制种 cookie。
+- 不在 v1 做 RP-initiated logout、解绑、或给 JIT 用户补设本地密码。2026-12-20 起桌面壳与浏览器一样显示「使用统一账号登录」。
 - 不在本设计中创建 client 或记录任何真实 secret、管理员密码。
 
 ## 方案
@@ -451,9 +451,9 @@ SPA 文案（`LoginService.noteOidcError` 与设置页各有一份相同映射�
 
 ### Web UI
 
-未启用，或 status 请求失败：不渲染按钮、不渲染分隔线、不请求发现文档、不分配 Keycloak URL。`oidcEnabled === true` 才出现入口，避免先闪一下再消失。Tauri（`isTauriRuntime()`，`apps/web/src/platform/runtime.ts`）v1 **不渲染、也不请求 status**。登录页可以引 `runtime.ts`，不可以在 `src/api/` 里引它（`boundaries.test.ts`）。
+未启用，或 status 请求失败：不渲染按钮、不渲染分隔线、不请求发现文档、不分配 Keycloak URL。`oidcEnabled === true` 才出现入口，避免先闪一下再消失。桌面壳和浏览器走同一条 `loadOidc()`。登录页不可以在 `src/api/` 里引 `runtime.ts`（`boundaries.test.ts`）。
 
-启用且不是 Tauri 时，`LoginService` 增加：
+启用时，`LoginService` 增加：
 
 - `oidcEnabled: boolean`，初始 false
 - `oidcError: string | null`
@@ -519,7 +519,7 @@ Inwit 不保存 Keycloak refresh token，因此也没有东西可 revoke。
 
 ### 桌面与移动：v1 不做
 
-v1 **可以 JIT 出 `password_hash IS NULL` 的用户**。三方按钮只出现在普通浏览器里。`isTauriRuntime()` 为真时登录页与今天完全一样，移动端 `apps/mobile/app/login.tsx` 不改。
+v1 **可以 JIT 出 `password_hash IS NULL` 的用户**。2026-12-20 起桌面壳也显示三方按钮，回调仍走 cookie。移动端 `apps/mobile/app/login.tsx` 不改。
 
 这是锁，不是「桌面继续用邮箱密码」：
 
@@ -672,12 +672,12 @@ Web 改了 `src/api/auth.ts` 之后跑 `apps/web/src/platform/boundaries.test.ts
 2. **登录结束之后只签发现有 Inwit 会话。** 密码登录仍走现有 `issueAuthResponse`。`inwit_at` / `inwit_rt` / `authenticate` / PAT / `session_version` 保持不动。Keycloak access token 在回调验完即丢。浏览器 OIDC 成功（JIT、再次登录已有 `(issuer, sub)`、绑定成功）以及以后的 `complete` 都调用 `issueAuthForMode(reply, user.id, user.sessionVersion, 'cookie')`，丢掉返回值再 `reply.redirect`。这些路径不要调用 `issueAuthResponse`，也不走 `authModeFromOrigin`，因为顶层 GET 经常没有 `Origin`。绑定冲突 `OIDC_IDENTITY_TAKEN` 与 `OIDC_IDENTITY_EXISTS` 是 302 到 `/settings/profile` 的 `oidc_error`，不是 HTTP 409。
 3. **关联键是 `(issuer, sub)`，email 冲突不合并。** `users.email` 有 `users_email_unique`，且 email 可以缺失。占位地址使用 `@users.inwit.invalid`。`password_hash` 改为可空，NULL 不能本地登录。绑定只在已登录时进行。
 4. **五个 env 缺一则整个 OIDC 关闭，一个进程一个 issuer。** 半套配置不得把用户送进坏掉的 Keycloak。test 与 prod 是两套部署，不是运行时切换。audience 用 `inwit-api`，不用 `super-agent-api`。client 不复用 `super-agent-native`。
-5. **v1 不在 Tauri 显示「使用统一账号登录」。** 用户于 2026-11-19 决定。桌面继续邮箱密码登录。不在 v1 的 WebView 里为 OIDC 强制种 cookie，因为不能假设跨站返回后 WebView 仍带着 `WEB_ORIGIN` 的 cookie。`isTauriRuntime()` 时不渲染按钮，也不请求 status。允许 JIT 出 `password_hash IS NULL` 的用户；他们在桌面和移动端得到 `INVALID_CREDENTIALS`，直到后续 PR 提供设密或原生登录。移动端 v1 不改。原生端以后才用系统浏览器打开 `${WEB_ORIGIN}/api/auth/oidc/start?client=native`，再用一次性 `login_code` 让 WebView 打开 `${WEB_ORIGIN}/api/auth/oidc/complete`。两处都不再加 scheme。那时的 `complete` 才与浏览器回调一样强制 cookie 模式。请求日志同时打码 `login_code`。移动端先把 Inwit access JWT 放进 `patMemory`，再调用不改签名的 `issueOrReusePat()`。Keycloak 回调仍是服务端 URL。`open::that` 只留在一个 `open_external` 里，并改桌面契约测试。scheme `inwit://oidc/callback` 不登记进 Keycloak，更不使用 `superagent://oauth/callback`。
+5. **桌面壳显示「使用统一账号登录」。** 2026-11-19 曾决定不显示。2026-12-20 席铭要求桌面壳和浏览器一样显示这个按钮。回调仍强制 cookie 会话，桌面继续保留邮箱密码登录。允许 JIT 出 `password_hash IS NULL` 的用户；没有本地密码时，桌面和移动端的邮箱密码登录得到 `INVALID_CREDENTIALS`。移动端登录页不改。以后若 WebView 跨站返回丢 cookie，再改成系统浏览器打开 `${WEB_ORIGIN}/api/auth/oidc/start?client=native`，用一次性 `login_code` 让 WebView 打开 `${WEB_ORIGIN}/api/auth/oidc/complete`。`WEB_ORIGIN` 已含 scheme。`open::that` 只留在一个 `open_external` 里。scheme `inwit://oidc/callback` 不登记进 Keycloak，更不使用 `superagent://oauth/callback`。
 6. **v1 登出只清 Inwit 会话。** 用户于 2026-11-19 决定。不调用 Keycloak `end_session`，不做 RP-initiated logout，不为登出保存 ID token。本地 logout 只增加 session version 并清 Inwit cookie。理由是不能把同一 realm 上的其他系统一起登出。共享电脑上的 SSO 残留是已知风险，不是 v1 功能。
 
 ## Open Questions
 
-没有未决问题。2026-11-19 已决定两件事：v1 登出只清 Inwit 会话，不调用 Keycloak `end_session`，不保存 ID token；v1 不在 Tauri 壳显示「使用统一账号登录」，桌面继续邮箱密码，不为 WebView 强制种 cookie。JIT 的无密码用户在桌面和移动端不能登录，直到后续 PR。
+没有未决问题。2026-11-19 已决定 v1 登出只清 Inwit 会话，不调用 Keycloak `end_session`，不保存 ID token。2026-12-20 改为桌面壳显示「使用统一账号登录」。JIT 的无密码用户仍不能用邮箱密码登录。
 
 ## 参考
 

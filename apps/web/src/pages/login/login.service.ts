@@ -2,7 +2,6 @@ import { Service } from '@rabjs/react';
 import { errorMessage } from '@/api/client';
 import { getOidcStatus } from '@/api/auth';
 import { oidcErrorText } from '@/lib/oidc-error-text';
-import { isTauriRuntime } from '@/platform/runtime';
 import { AuthService } from '@/services/auth.service';
 
 export class LoginService extends Service {
@@ -35,10 +34,6 @@ export class LoginService extends Service {
   }
 
   async loadOidc(): Promise<void> {
-    if (isTauriRuntime()) {
-      this.oidcEnabled = false;
-      return;
-    }
     try {
       this.oidcEnabled = (await getOidcStatus()).enabled;
     } catch {
