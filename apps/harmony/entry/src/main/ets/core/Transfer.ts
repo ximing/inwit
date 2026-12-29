@@ -34,6 +34,46 @@ export function fileMime(name: string): string {
   return mime;
 }
 
+export function checkFileSize(size: number): void {
+  if (!Number.isSafeInteger(size) || size < 1 || size > 10000 * MULTIPART_PART_SIZE) {
+    throw new Error(size === 0 ? '空文件无法导入' : '文件大小不支持');
+  }
+}
+
+function uploadedBytes(progress: Progress): number {
+  const { file, parts } = progress;
+  checkFileSize(file.size);
+  const count = Math.ceil(file.size / MULTIPART_PART_SIZE);
+  if (!Array.isArray(parts) || parts.length > count || (progress.completing && parts.length !== count)) {
+    throw new Error('续传记录不完整，请检查文档状态');
+  }
+  let total = 0;
+  for (const part of parts) {
+    if (!part || part.partNumber !== Math.floor(total / MULTIPART_PART_SIZE) + 1 ||
+        part.size !== Math.min(file.size - total, MULTIPART_PART_SIZE) ||
+        typeof part.etag !== 'string' || !part.etag.trim() || part.etag.length > 200) {
+      throw new Error('续传记录不完整，请检查文档状态');
+    }
+    total += part.size;
+  }
+  return total;
+}
+
+export function restoreProgress(raw: string): Progress {
+  try {
+    const data = JSON.parse(raw) as Progress;
+    if (!data?.file || typeof data.file.name !== 'string' || data.file.mime !== fileMime(data.file.name) ||
+        typeof data.file.uri !== 'string' || !data.file.uri || !/^[a-fA-F0-9]{64}$/.test(data.file.fingerprint) ||
+        typeof data.topic !== 'string' || typeof data.documentId !== 'string' || !data.documentId ||
+        typeof data.uploadId !== 'string' || !data.uploadId ||
+        (data.completing !== undefined && typeof data.completing !== 'boolean')) throw new Error();
+    uploadedBytes(data);
+    return data;
+  } catch {
+    throw new Error('本机续传记录不完整，请先检查文档是否已经导入');
+  }
+}
+
 export function sameUpload(record: Progress, file: LocalFile, topic: string): boolean {
   return !!file.fingerprint && file.fingerprint === record.file.fingerprint &&
     record.file.size === file.size && record.file.mime === file.mime && record.topic === topic;
@@ -55,7 +95,7 @@ export class FileTransfer {
 
   async upload(file: LocalFile, topic: string, io: TransferIO, changed: (bytes: number) => void): Promise<Document | null> {
     if (this.running) throw new Error('文件正在上传中');
-    if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > 10000 * MULTIPART_PART_SIZE) throw new Error('文件大小不支持');
+    checkFileSize(file.size);
     if (this.progress && !sameUpload(this.progress, file, topic)) {
       throw new Error('上传进度属于另一份文件，请重新选择');
     }
@@ -72,17 +112,7 @@ export class FileTransfer {
       const progress = this.progress;
       const { documentId, uploadId, parts } = progress;
       const count = Math.ceil(file.size / MULTIPART_PART_SIZE);
-      if (parts.length > count || (progress.completing && parts.length !== count)) {
-        throw new Error('续传记录不完整，请检查文档状态');
-      }
-      let total = 0;
-      for (const part of parts) {
-        if (part.partNumber !== Math.floor(total / MULTIPART_PART_SIZE) + 1 ||
-          part.size !== Math.min(file.size - total, MULTIPART_PART_SIZE) || !part.etag) {
-          throw new Error('续传记录不完整，请取消本次导入后重试');
-        }
-        total += part.size;
-      }
+      let total = uploadedBytes(progress);
       changed(total);
       for (let partNumber = parts.length + 1; partNumber <= count; partNumber++) {
         if (this.pause) return null;

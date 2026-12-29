@@ -24,7 +24,26 @@ export struct Session {
   private retried: string = ''
   private scroll: Scroller = new Scroller()
 
-  aboutToAppear(): void { this.reload() }
+  private frameKey: number = 0
+  private closed: boolean = false
+
+  aboutToAppear(): void {
+    this.frameKey = this.app.top
+    this.app.guard(this.frameKey, () => {
+      if (this.busy) {
+        this.app.notify('正在保存复习结果，请稍候')
+      } else if (this.pending) {
+        this.app.ask('评分还未确认，结束复习？', '留在本页可以重试同一次评分。若现在退出，下次进入会重新核对队列。',
+          '结束复习', () => this.app.finish(this.frameKey))
+      } else this.app.finish(this.frameKey)
+    })
+    this.reload()
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true
+    this.app.guard(this.frameKey)
+  }
 
   private async reload(): Promise<void> {
     this.loading = true
@@ -32,6 +51,7 @@ export struct Session {
     this.pending = null
     try {
       const today = await getReviewToday()
+      if (this.closed) return
       this.state = applyToday(today)
       this.more = today.truncated
       this.advance()
@@ -44,6 +64,7 @@ export struct Session {
   }
 
   private advance(): void {
+    if (this.closed) return
     this.app.due = dueCountOf(this.state)
     this.picture = ''
     this.retried = ''
@@ -58,9 +79,9 @@ export struct Session {
     if (retry) this.retried = id
     try {
       const image = await getCardImage(id)
-      if (this.state.items[0]?.card.id === id) this.picture = image.url
+      if (!this.closed && this.state.items[0]?.card.id === id) this.picture = image.url
     } catch {
-      this.app.notify('卡片图片暂时无法加载')
+      if (!this.closed && this.state.items[0]?.card.id === id) this.app.notify('卡片图片暂时无法加载')
     }
   }
 

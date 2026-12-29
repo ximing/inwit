@@ -16,6 +16,7 @@ export struct ImportPage {
   @State busy: boolean = false
   @State choosing: boolean = true
   @State pending: boolean = false
+  @State restoreFailed: boolean = false
   @State completing: boolean = false
   @State paused: boolean = false
   @State error: string = ''
@@ -44,7 +45,14 @@ export struct ImportPage {
   }
 
   private async restore(): Promise<void> {
-    const saved = await this.io!.restore()
+    this.choosing = true
+    this.error = ''
+    this.restoreFailed = false
+    const saved = await this.io!.restore().catch((e: Error) => {
+      this.error = message(e)
+      this.restoreFailed = true
+      return null
+    })
     if (this.app.top !== this.frame.key) return
     this.choosing = false
     if (saved) {
@@ -55,7 +63,7 @@ export struct ImportPage {
       this.completing = !!saved.completing
       this.paused = !this.completing
       this.completed = saved.parts.reduce((sum, part) => sum + part.size, 0)
-    } else if (['camera', 'file', 'album'].includes(this.frame.id)) {
+    } else if (!this.restoreFailed && ['camera', 'file', 'album'].includes(this.frame.id)) {
       this.select(this.frame.id)
     }
   }
@@ -134,6 +142,8 @@ export struct ImportPage {
       if (this.completing) this.transfer.progress = null
       else await this.transfer.abort()
       await this.io?.checkpoint(null)
+      if (this.io?.checkpointFailed) throw new Error('本机续传记录清理失败，请重试')
+      this.restoreFailed = false
       this.pending = false
       this.completing = false
       this.file = null
@@ -165,6 +175,12 @@ export struct ImportPage {
         Column({ space: 18 }) {
           if (this.choosing) {
             LoadingProgress().width(32).height(32).color(ACCENT)
+          } else if (this.restoreFailed) {
+            Action({ label: '重新读取续传记录', busy: this.busy, action: () => this.restore() })
+            LineItem({ title: '仅清除本机续传记录', icon: $r('app.media.ic_x'), action: () => {
+              this.app.ask('清除本机记录？', '请先确认文档是否已经导入。服务器上的资料会保留，本机将无法继续上次的上传。',
+                '清除', () => this.cancelImport())
+            } })
           } else if (!this.file && !this.uri) {
             this.pickerMenu()
           } else {
