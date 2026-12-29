@@ -61,7 +61,8 @@ body {
 }
 
 body.is-native #app {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 body.is-native .harness { display: none; }
@@ -1074,8 +1075,9 @@ mark.anchor-note.is-flash,
   color: #fffdf8;
 }
 
+/* The browser harness is hidden in native readers. Never allocate its row there. */
 @media (max-width: 840px) {
-  #app {
+  body:not(.is-native) #app {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) 42vh;
     height: 100%;
@@ -1085,3 +1087,106 @@ mark.anchor-note.is-flash,
     border-top: 1px solid var(--line-soft);
   }
 }
+
+/* Enabled by setReading. The app provides navigation and selection actions. */
+.engine-main.reading {
+  --reading-size: 16px;
+  --reading-line: 1.78;
+  padding: 0;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  scroll-padding-top: 18px;
+  overflow-anchor: none;
+  scrollbar-width: none;
+}
+.engine-main.reading::-webkit-scrollbar { display: none; }
+.reading .paper {
+  --paper-hang: clamp(16px, 5vw, 30px);
+  padding: 18px var(--paper-hang) 52px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  max-width: 700px;
+}
+.reading-progress {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 2px;
+  z-index: 5;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
+  pointer-events: none;
+}
+.reading-header {
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+.reading-header h1 {
+  font-size: max(22px, 1.35em);
+  line-height: 1.38;
+  text-wrap: pretty;
+  letter-spacing: 0;
+  font-weight: 650;
+}
+.reading-info:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.reading-info span:first-child {
+  color: var(--accent-deep);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.reading-info span:nth-child(2) { flex-shrink: 0; }
+.reading-header button {
+  border: none;
+  color: var(--ink-2);
+  font: inherit;
+  background: transparent;
+  min-height: 40px;
+  min-width: 44px;
+  text-align: left;
+  cursor: pointer;
+}
+.reading-info button {
+  margin-left: auto;
+  flex: none;
+  text-align: right;
+  font-size: 13px;
+  color: var(--accent-deep);
+}
+.reading-info button::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-3px) rotate(45deg);
+  margin: 0 3px 0 7px;
+}
+.reading-info button[aria-expanded=true]::after { transform: rotate(225deg); }
+#reading-outline { padding: 4px 0; border-block: 1px solid var(--line); font-size: 14px; }
+#reading-outline button { display: block; width: 100%; overflow-wrap: anywhere; }
+.reading-header button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.reading .doc-view .ProseMirror {
+  font-size: var(--reading-size);
+  line-height: var(--reading-line);
+  overflow-wrap: anywhere;
+}
+.reading .doc-view .ProseMirror h1 { font-size: 1.3em; line-height: 1.45; margin: 1.3em 0 .55em; }
+.reading .doc-view .ProseMirror h2 { font-size: 1.15em; line-height: 1.45; margin: 1.3em 0 .55em; }
+.reading .doc-view .ProseMirror :is(h3,h4,h5,h6) { font-size: 1.04em; line-height: 1.5; margin: 1.15em 0 .45em; }
+.reading .doc-view .ProseMirror p { margin: 0 0 .85em; }
+.reading .doc-view .ProseMirror > :first-child { margin-top: 0; }
+.reading .doc-view .ProseMirror > :last-child { margin-bottom: 0; }
+.reading .doc-view .ProseMirror blockquote { padding-left: 12px; border-left: 2px solid var(--accent-line); }
+.reading .doc-view.is-editable .ProseMirror { min-height: calc(100vh - 72px); }

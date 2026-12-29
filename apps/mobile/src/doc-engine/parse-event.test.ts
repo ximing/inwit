@@ -24,6 +24,12 @@ function formatPayload(overrides: Record<string, unknown> = {}) {
 }
 
 describe('parseDocEngineEvent edit events', () => {
+  it('validates opt-in reading progress without treating it as an edit', () => {
+    const progress = (fraction: unknown) => parseDocEngineEvent({ v: 1, type: 'readingPosition', payload: { fraction } });
+    expect(progress(0.42)).toEqual({ ok: true, value: { type: 'readingPosition', payload: { fraction: 0.42 } } });
+    for (const fraction of [null, NaN, 2, -0.5, '0.8']) expect(progress(fraction).ok).toBe(false);
+  });
+
   it('accepts docChanged with or without a payload', () => {
     expect(parseDocEngineEvent({ v: 1, type: 'docChanged' })).toEqual({
       ok: true,

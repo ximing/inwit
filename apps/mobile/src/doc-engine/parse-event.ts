@@ -20,6 +20,7 @@ const EVENT_TYPES = new Set<DocEngineEvent['type']>([
   'docChanged',
   'docJson',
   'formatState',
+  'readingPosition',
 ]);
 
 export type ParseOk<T> = { ok: true; value: T };
@@ -184,6 +185,13 @@ export function parseDocEngineEvent(raw: unknown): ParseResult<DocEngineEvent> {
         return { ok: false, message: 'linkClick payload requires href' };
       }
       return { ok: true, value: { type, payload: { href: payload.href } } };
+    }
+    case 'readingPosition': {
+      const fraction = isRecord(payload) ? payload.fraction : undefined;
+      if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) {
+        return { ok: false, message: 'readingPosition payload requires a fraction' };
+      }
+      return { ok: true, value: { type, payload: { fraction } } };
     }
     case 'docChanged':
       return { ok: true, value: { type: 'docChanged' } };

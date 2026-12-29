@@ -69,6 +69,31 @@ describe('parseIncomingMessage', () => {
     expect(parseIncomingMessage({ v: 1, type: 'setTheme', payload: { theme: 'dark' } }).ok).toBe(true);
   });
 
+  it('accepts HarmonyOS and presentation-only article metadata', () => {
+    expect(parseIncomingMessage({ v: 1, type: 'init', payload: { theme: 'dark', platform: 'harmony' } }).ok).toBe(true);
+    const payload = { title: '文章', topic: '主题', updated: '2月3日', size: 16, roomy: false };
+    const msg = { v: 1, type: 'setReading', payload };
+    expect(parseIncomingMessage(msg)).toEqual({ ok: true, value: { type: msg.type, payload } });
+    for (const patch of [{ title: 1 }, { title: 'x'.repeat(501) }, { topic: null }, { updated: [] },
+      { size: '18' }, { size: 450 }, { roomy: 1 }]) {
+      expect(parseIncomingMessage({ ...msg, payload: { ...payload, ...patch } }).ok).toBe(false);
+    }
+  });
+
+  it('accepts only a finite fractional reading position', () => {
+    const resume = (fraction: unknown) =>
+      parseIncomingMessage({ v: 1, type: 'readFrom', payload: { target: 'position', fraction } }).ok;
+    for (const valid of [0, 0.54, 1]) expect(resume(valid)).toBe(true);
+    for (const invalid of [-0.5, 1.5, Infinity, NaN, '0.1', undefined]) expect(resume(invalid)).toBe(false);
+  });
+
+  it('restricts simple reading destinations to the outline and document start', () => {
+    for (const target of ['start', 'outline', 'other', null]) {
+      expect(parseIncomingMessage({ v: 1, type: 'readFrom', payload: { target } }).ok)
+        .toBe(target === 'start' || target === 'outline');
+    }
+  });
+
   it('parses setEditable true and false', () => {
     expect(parseIncomingMessage({ v: 1, type: 'setEditable', payload: { editable: true } })).toEqual({
       ok: true,

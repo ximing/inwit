@@ -1,3 +1,4 @@
+import { ReadingSurface } from './reading';
 import { CODE_FOLD_META, insertMathLatex, updateMathLatex } from '@inwit/doc-schema';
 import { dispatchMarkdownPaste } from '@inwit/doc-schema/paste-markdown';
 import type { PmDocJson } from '@inwit/dto';
@@ -401,12 +402,14 @@ export function createDocEngine(opts: { element: HTMLElement }): DocEngine {
     }, DOC_CHANGED_DEBOUNCE_MS);
   };
 
+  let reading: ReadingSurface | undefined;
   const applyContent = (doc: unknown): void => {
     applyingContent = true;
     try {
       const serialized = JSON.stringify(doc);
       if (contentKey !== serialized) {
         contentKey = serialized;
+        reading?.invalidate();
         // Loading the server document must never be undone together with the
         // first keystroke, even within ProseMirror's history grouping window.
         editor.chain()
@@ -428,6 +431,7 @@ export function createDocEngine(opts: { element: HTMLElement }): DocEngine {
       emitEvent({ type: 'docChanged' });
     }
     editable = next;
+    reading?.setEditing(next);
     opts.element.classList.toggle('is-editable', next);
     if (selectionTimer !== undefined) {
       window.clearTimeout(selectionTimer);
@@ -436,7 +440,12 @@ export function createDocEngine(opts: { element: HTMLElement }): DocEngine {
     toolbar.hidden = true;
     if (next) {
       editor.setEditable(true);
-      editor.commands.focus('end');
+      if (reading && editor.view.dom.scrollHeight > window.innerHeight) {
+        // Long articles should open for editing at the visible paragraph.
+        const box = editor.view.dom.getBoundingClientRect();
+        const point = editor.view.posAtCoords({ left: box.left + 6, top: Math.max(12, box.top + 8) });
+        editor.commands.focus(point?.pos ?? null, { scrollIntoView: false });
+      } else editor.commands.focus('end');
     } else {
       editor.commands.blur();
       editor.setEditable(false);
@@ -464,6 +473,17 @@ export function createDocEngine(opts: { element: HTMLElement }): DocEngine {
       case 'init':
         theme = cmd.payload.theme;
         applyTheme(theme, cmd.payload.platform);
+        return;
+      case 'setReading':
+        reading ??= new ReadingSurface(opts.element, fraction => {
+          emitEvent({ type: 'readingPosition', payload: { fraction } });
+        });
+        reading.update(cmd.payload);
+        reading.setEditing(editable);
+        return;
+      case 'readFrom':
+        if (cmd.payload.target === 'position') reading?.restore(cmd.payload.fraction);
+        else reading?.navigate(cmd.payload.target);
         return;
       case 'setContent':
         applyContent(cmd.payload.doc);
@@ -562,7 +582,7 @@ export function createDocEngine(opts: { element: HTMLElement }): DocEngine {
       const anchor = selectionAnchorFromEditor(editor);
       const rect = selectionRect();
       lastAnchor = anchor;
-      if (anchor && rect) placeToolbar(toolbar, rect);
+      if (anchor && rect && !reading) placeToolbar(toolbar, rect);
       else toolbar.hidden = true;
       emitEvent({ type: 'selectionChange', payload: { anchor, rect } });
     }, SELECTION_DEBOUNCE_MS);
@@ -603,6 +623,7 @@ export function createDocEngine(opts: { element: HTMLElement }): DocEngine {
       if (flashTimer !== undefined) window.clearTimeout(flashTimer);
       if (docChangedTimer !== undefined) window.clearTimeout(docChangedTimer);
       if (formatStateTimer !== undefined) window.clearTimeout(formatStateTimer);
+      reading?.destroy();
       toolbar.remove();
       editor.destroy();
     },

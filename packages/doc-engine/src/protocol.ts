@@ -26,7 +26,7 @@ export type AnnotationAnchorInput = {
 };
 
 export type ThemeName = 'light' | 'dark';
-export type PlatformName = 'ios' | 'android';
+export type PlatformName = 'ios' | 'android' | 'harmony';
 export type EntityKind = 'card' | 'annotation';
 export type SelectionAction = 'annotate' | 'card' | 'digest';
 
@@ -48,6 +48,21 @@ export type ProtocolEnvelope<T extends string = string, P = unknown> = {
 export type InitCmd = {
   type: 'init';
   payload: { theme: ThemeName; platform: PlatformName };
+};
+
+// Opt-in reading chrome. These strings belong outside the editable document.
+export type ReadingOptions = {
+  title: string;
+  topic: string;
+  updated: string;
+  size: number;
+  roomy: boolean;
+};
+
+export type SetReadingCmd = { type: 'setReading'; payload: ReadingOptions };
+export type ReadFromCmd = {
+  type: 'readFrom';
+  payload: { target: 'start' | 'outline' } | { target: 'position'; fraction: number };
 };
 
 export type SetContentCmd = {
@@ -131,6 +146,8 @@ export type FormatCmd = {
 
 export type DocEngineCommand =
   | InitCmd
+  | SetReadingCmd
+  | ReadFromCmd
   | SetContentCmd
   | SetEntitiesCmd
   | SetActiveEntityCmd
@@ -210,6 +227,7 @@ export type DocEngineEvent =
   | LinkClickEvt
   | DocChangedEvt
   | DocJsonEvt
+  | { type: 'readingPosition'; payload: { fraction: number } }
   | FormatStateEvt;
 
 export type DocEngineOutgoing = ProtocolEnvelope & DocEngineEvent;
@@ -220,6 +238,8 @@ export type ParseResult<T> = ParseOk<T> | ParseErr;
 
 const COMMAND_TYPES = new Set<DocEngineCommand['type']>([
   'init',
+  'setReading',
+  'readFrom',
   'setContent',
   'setEntities',
   'setActiveEntity',
@@ -246,7 +266,7 @@ function isTheme(value: unknown): value is ThemeName {
 }
 
 function isPlatform(value: unknown): value is PlatformName {
-  return value === 'ios' || value === 'android';
+  return value === 'ios' || value === 'android' || value === 'harmony';
 }
 
 function isEntityKind(value: unknown): value is EntityKind {
@@ -315,6 +335,23 @@ function parsePayload(type: DocEngineCommand['type'], payload: unknown): ParseRe
         return { ok: false, message: 'init payload requires theme and platform' };
       }
       return { ok: true, value: { type, payload: { theme: payload.theme, platform: payload.platform } } };
+    }
+    case 'setReading': {
+      const { title, topic, updated, size, roomy } = payload;
+      if (typeof title !== 'string' || title.length > 500 || typeof topic !== 'string' || topic.length > 500 ||
+          typeof updated !== 'string' || updated.length > 64 || typeof size !== 'number' ||
+          ![15, 16, 18, 20].includes(size) || typeof roomy !== 'boolean') {
+        return { ok: false, message: 'Invalid reading options' };
+      }
+      return { ok: true, value: { type, payload: { title, topic, updated, size, roomy } } };
+    }
+    case 'readFrom': {
+      const { target, fraction } = payload;
+      if (target === 'position' && typeof fraction === 'number' && fraction >= 0 && fraction <= 1) {
+        return { ok: true, value: { type, payload: { target, fraction } } };
+      }
+      if (target !== 'start' && target !== 'outline') return { ok: false, message: 'Unknown reading target' };
+      return { ok: true, value: { type, payload: { target } } };
     }
     case 'setContent': {
       if (!isRecord(payload.doc) || payload.doc.type !== 'doc') {
