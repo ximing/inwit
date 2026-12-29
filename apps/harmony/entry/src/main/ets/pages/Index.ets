@@ -269,6 +269,8 @@ struct Index {
         this.workspace()
       }
     }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor(PAPER)
+    // Extend the paper behind system bars. Children and keyboard avoidance keep their safe bounds.
+    .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .onAreaChange((_, area) => {
       this.app.wide = Number(area.width) >= Ui.wide
     })

@@ -124,9 +124,17 @@ try {
   await cmd('setReading', reading);
   await cmd('setEditable', { editable: false });
   await until('document.querySelectorAll("#reading-outline button").length===3');
+  const checkPaper = async () => {
+    const colors = await run('[document.documentElement, document.body, document.querySelector(".reading .paper")]' +
+      '.map(node => getComputedStyle(node).backgroundColor)');
+    assert.deepEqual(colors, Array(3).fill('rgba(0, 0, 0, 0)'));
+  };
+  await checkPaper();
   if (process.env.INWIT_READER_PREVIEWS) {
     // DevEco Previewer has no Web component. Supply only its content area from
     // the packaged engine, at the real ArkUI layout size, in a temporary copy.
+    // Stand in for the ArkUI paper behind the transparent article in Chrome.
+    await run('document.documentElement.style.backgroundColor="var(--bg)"');
     const shots = JSON.parse(process.env.INWIT_READER_PREVIEWS);
     for (const shot of shots) {
       await viewport(shot.width, shot.height, 2);
@@ -136,6 +144,8 @@ try {
       const image = await page('Page.captureScreenshot', { format: 'png', fromSurface: true });
       writeFileSync(shot.path, Buffer.from(image.data, 'base64'));
     }
+    await run('document.documentElement.style.removeProperty("background-color")');
+    await cmd('setTheme', { theme: 'light' });
     await cmd('readFrom', { target: 'start' });
   }
   for (const width of [320, 390, 820, 980]) {
@@ -168,9 +178,11 @@ try {
   assert.equal(await run('document.querySelector(".reading-header h1").textContent'), '<b>正文标题</b>');
   assert.equal(await run('getComputedStyle(document.querySelector(".ProseMirror")).lineHeight'), '41px');
   assert.ok(await run('document.querySelector(".engine-main").scrollTop>100'));
+  const readingOffset = await run('document.querySelector(".engine-main").scrollTop');
   await cmd('setTheme', { theme: 'dark' });
   assert.equal(await run('document.documentElement.dataset.theme'), 'dark');
-  const readingOffset = await run('document.querySelector(".engine-main").scrollTop');
+  await checkPaper();
+  assert.equal(await run('document.querySelector(".engine-main").scrollTop'), readingOffset);
   await cmd('setEditable', { editable: true });
   await until('document.querySelector(".reading-header").hidden');
   await wait(100);

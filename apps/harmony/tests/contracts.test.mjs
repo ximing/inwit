@@ -47,6 +47,19 @@ test('each Expo phone route has a native entry and every pushed detail has a mat
   assert.deepEqual(pushes, destinations);
 });
 
+test('launch and root background use themed paper through both system bars without extending into the keyboard', () => {
+  const { mainElement, abilities } = JSON.parse(read('entry/src/main/module.json5')).module;
+  assert.equal(abilities.find(ability => ability.name === mainElement).startWindowBackground, '$color:paper');
+  assert.match(read(native + '/ui/Elements.ets'), /PAPER\s*=\s*\$r\('app\.color\.paper'\)/);
+  const root = read(native + '/pages/Index.ets').split('build() {').at(-1);
+  assert.match(root, /\.backgroundColor\(PAPER\)/);
+  const area = root.match(/\.expandSafeArea\(([^)]+)\)/)?.[1] ?? '';
+  assert.match(area, /SafeAreaType\.SYSTEM/);
+  assert.match(area, /SafeAreaEdge\.TOP/);
+  assert.match(area, /SafeAreaEdge\.BOTTOM/);
+  assert.doesNotMatch(area, /SafeAreaType\.KEYBOARD/);
+});
+
 test('application has Internet permission only and embeds local self-contained viewers', () => {
   const module = JSON.parse(read('entry/src/main/module.json5')).module;
   assert.deepEqual(module.requestPermissions.map(p => p.name), ['ohos.permission.INTERNET']);

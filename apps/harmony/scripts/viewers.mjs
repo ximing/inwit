@@ -7,7 +7,7 @@ const policy = '<meta http-equiv="Content-Security-Policy" content="default-src 
   'script-src \'unsafe-inline\' blob:; worker-src blob:; style-src \'unsafe-inline\'; ' +
   'font-src data: blob:; img-src data: blob: https:; media-src blob: https:; ' +
   'connect-src https: blob: data:; base-uri \'none\'; form-action \'none\'; frame-src \'none\'">';
-const restrict = html => html.replace('<head>', '<head>\n' + policy);
+const restrict = (html, extraHead = '') => html.replace('<head>', '<head>\n' + policy + extraHead);
 
 function pdfViewer(html) {
   const version = JSON.parse(content('package.json')).version;
@@ -59,7 +59,9 @@ function pdfViewer(html) {
 
 export function buildViewers(mobile, out) {
   const asset = file => readFileSync(resolve(mobile, 'assets', file), 'utf8');
-  writeFileSync(join(out, 'doc-engine.html'), restrict(asset('doc-engine.html')));
+  // Paint the page once in ArkUI. ArkWeb can round the same RGB color differently.
+  const paper = '<style>body.is-native { background-color: transparent }</style>';
+  writeFileSync(join(out, 'doc-engine.html'), restrict(asset('doc-engine.html'), paper));
   writeFileSync(join(out, 'pdf-viewer.html'), pdfViewer(asset('pdf-viewer.html')));
   const licenses = ['LICENSE', 'cmaps/LICENSE', 'standard_fonts/LICENSE_FOXIT', 'standard_fonts/LICENSE_LIBERATION'];
   writeFileSync(join(out, 'pdfjs-notices.txt'), licenses.map(name => name + '\n' + content(name)).join('\n\n'));

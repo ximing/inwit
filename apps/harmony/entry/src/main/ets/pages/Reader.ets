@@ -3,7 +3,7 @@ import { storeReading } from '../core/Appearance'
 import { util } from '@kit.ArkTS'
 import { EditorJournal } from '../core/Drafts'
 import { webview } from '@kit.ArkWeb'
-import { common, ConfigurationConstant } from '@kit.AbilityKit'
+import { common } from '@kit.AbilityKit'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { Frame, Space, message } from '../core/Space'
 import { EnginePort, entities, editable, focusEntity, formatting, fromNote, initialise, Passage, ReaderEvent,
@@ -22,6 +22,9 @@ import { EditorTools, PassageEditor } from '../ui/EditorTools'
 import { ACCENT, Action, BODY, dateText, Field, Glyph, GOLD, GREEN, Heading, Hint, IconButton, INK, LINE,
   LineItem, MUTED, PAPER, Pill, RED, Segments, SURFACE, TopBar, TopicStrip, WASH } from '../ui/Elements'
 
+// Keep ArkWeb text in sync when the system changes the paper while an article is open.
+Environment.envProp('colorMode', ColorMode.LIGHT)
+
 @Component
 export struct Reader {
   @Consume app: Space
@@ -30,6 +33,7 @@ export struct Reader {
   @Prop @Watch('remote') revision: number
   @StorageLink('foreground') @Watch('wake') foreground: boolean = true
   @StorageLink('theme') @Watch('themeChanged') theme: string = 'system'
+  @StorageProp('colorMode') @Watch('themeChanged') colorMode: ColorMode = ColorMode.LIGHT
   @StorageLink('readingPreset') readingPreset: number = 1
   @State doc: DocumentDetail | null = null
   @State notes: Annotation[] = []
@@ -205,9 +209,7 @@ export struct Reader {
   }
 
   private dark(): boolean {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
-    return this.theme === 'dark' || (this.theme === 'system' &&
-      context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK)
+    return this.theme === 'dark' || (this.theme === 'system' && this.colorMode === ColorMode.DARK)
   }
 
   private themeChanged(): void {
@@ -799,7 +801,7 @@ export struct Reader {
         if (this.renderWeb) {
           Web({ src: this.pdf ? $rawfile('pdf-viewer.html') : $rawfile('doc-engine.html'),
             controller: this.controller, incognitoMode: true })
-            .width('100%').height('100%').backgroundColor(PAPER)
+            .width('100%').height('100%').backgroundColor(this.pdf ? PAPER : Color.Transparent)
             .javaScriptAccess(true).domStorageAccess(false).fileAccess(false)
             .javaScriptProxy({ object: this.port, name: 'ReactNativeWebView',
               methodList: ['postMessage'], controller: this.controller })
