@@ -91,6 +91,22 @@
     {
       "name": "on_accent",
       "value": "#ffffff"
+    },
+    {
+      "name": "hint_text",
+      "value": "#b6aa98"
+    },
+    {
+      "name": "amber_text",
+      "value": "#d4a44a"
+    },
+    {
+      "name": "success_text",
+      "value": "#6faf84"
+    },
+    {
+      "name": "on_fill",
+      "value": "#231510"
     }
   ]
 }

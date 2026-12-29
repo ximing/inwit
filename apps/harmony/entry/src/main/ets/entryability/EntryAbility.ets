@@ -2,6 +2,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit'
 import { UIAbility } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
 import { preferences } from '@kit.ArkData'
+import { safePreset } from '../core/Engine'
 import { setAppearance } from '../core/Appearance'
 
 export default class EntryAbility extends UIAbility {
@@ -11,6 +12,7 @@ export default class EntryAbility extends UIAbility {
     try {
       const store = preferences.getPreferencesSync(this.context, { name: 'inwit' })
       setAppearance(this.context, store.getSync('theme', 'system') as string)
+      AppStorage.setOrCreate('readingPreset', safePreset(store.getSync('readingPreset', 1) as number))
     } catch {
       // Preferences are optional. A storage failure must not block login.
       AppStorage.setOrCreate('theme', 'system')

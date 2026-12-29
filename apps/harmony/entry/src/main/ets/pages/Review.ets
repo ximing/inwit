@@ -1,3 +1,4 @@
+import { Ui } from '../core/Layout'
 import { Frame, Space, message } from '../core/Space'
 import { generateWeeklyReport, getReviewCheckins, getReviewSettings, getReviewStats, getReviewToday,
   getReviewTopicStats, getStrugglingCards, listWeeklyReports, updateReviewSettings } from '../generated/api'
@@ -109,19 +110,19 @@ export struct Review {
 
   @Builder
   private summary() {
-    Column({ space: 18 }) {
+    Column({ space: Ui.inset }) {
       Row() {
         Column({ space: 5 }) {
           Text('今日待复习').fontSize(15).fontColor(BODY)
-          Text(this.app.due + ' 张').fontSize(34).fontWeight(FontWeight.Bold).fontColor(INK)
+          Text(this.app.due + ' 张').fontSize(27).fontWeight(FontWeight.Bold).fontColor(INK)
           Text('已复习 ' + this.today!.reviewedToday + ' 张  ·  连续 ' + this.stats!.streak.current + ' 天')
             .fontSize(13).fontColor(BODY)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Stack() {
           Progress({ value: this.today!.reviewedToday, total: Math.max(1, this.today!.total),
-            type: ProgressType.Ring }).width(81).height(81).style({ strokeWidth: 6 }).color(ACCENT)
+            type: ProgressType.Ring }).width(58).height(58).style({ strokeWidth: 4 }).color(ACCENT)
             .backgroundColor($r('app.color.accent_line'))
-          Glyph(this.app.due ? $r('app.media.ic_layers') : $r('app.media.ic_check'), 27, RED)
+          Glyph(this.app.due ? $r('app.media.ic_layers') : $r('app.media.ic_check'), 21, RED)
         }
       }.width('100%')
       if (this.stats!.overdueCount > this.app.due) {
@@ -130,13 +131,13 @@ export struct Review {
       }
       Action({ label: this.app.due ? '开始复习' : '今天已完成', disabled: !this.app.due,
         action: () => this.app.open('session') })
-    }.padding(20).borderRadius(20).backgroundColor(WASH).width('100%')
+    }.padding(Ui.inset).borderRadius(Ui.radius).backgroundColor(WASH).width('100%')
     Row() {
       this.metric(String(this.stats!.totalCards), '全部卡片')
       this.metric(String(this.stats!.masteredCount), '已掌握')
       this.metric(this.stats!.retention7d === null ? '—' : this.stats!.retention7d + '%', '7 天想起率')
       this.metric(String(this.stats!.reviews7d), '7 天复习')
-    }.width('100%').margin({ top: 23, bottom: 20 })
+    }.width('100%').margin({ top: Ui.edge, bottom: Ui.inset })
   }
 
   private dailyMax(): number {
@@ -254,7 +255,7 @@ export struct Review {
         action: () => this.app.open('reviewSettings') })
       Column() {
         Segments({ labels: ['复习概览', '学习周报'], index: this.tab, change: (v: number) => { this.tab = v; this.load() } })
-      }.padding({ left: 20, right: 20 })
+      }.padding({ left: Ui.edge, right: Ui.edge })
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll() {
           Column() {
@@ -273,7 +274,7 @@ export struct Review {
             } else if (this.stats && this.today) {
               this.overview()
             }
-          }.width('100%').padding({ left: 20, right: 20, top: 8, bottom: 28 })
+          }.width('100%').padding({ left: Ui.edge, right: Ui.edge, top: 8, bottom: 28 })
         }.scrollBar(BarState.Off).width('100%').height('100%').align(Alignment.Top)
       }.layoutWeight(1).width('100%').onRefreshing(() => { this.load() })
     }.height('100%').width('100%')

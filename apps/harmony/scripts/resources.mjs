@@ -28,6 +28,12 @@ for (const mode of ['light', 'dark']) {
   const color = Array.from(body.matchAll(/(\w+): '(#\w+)'/g), ([, name, value]) => ({
     name: name === 'bg' ? 'paper' : name.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), value,
   }));
+  // Secondary text and filled controls need stronger contrast at phone sizes.
+  const light = mode === 'light';
+  color.push({ name: 'hint_text', value: light ? '#71685c' : '#b6aa98' },
+    { name: 'amber_text', value: light ? '#86601e' : '#d4a44a' },
+    { name: 'success_text', value: light ? '#326e49' : '#6faf84' },
+    { name: 'on_fill', value: light ? '#ffffff' : '#231510' });
   const dir = mode === 'light' ? 'base' : 'dark';
   mkdirSync(res + '/' + dir + '/element', { recursive: true });
   writeFileSync(res + '/' + dir + '/element/color.json', JSON.stringify({ color }, null, 2) + '\n');

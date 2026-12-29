@@ -1,4 +1,6 @@
+import { util } from '@kit.ArkTS'
 import { DraftFiles } from './DraftFiles'
+import { ReadingHistory } from './Engine'
 import { DraftBook } from './Drafts'
 import { affected } from './Sync'
 import { getReviewToday, listTopics } from '../generated/api'
@@ -27,7 +29,11 @@ export function message(error: Error): string {
 export class Space {
   user: User | null = null
   tab: number = 0
+  todayVisited: boolean = false
+  libraryVisited: boolean = false
+  allDocuments: boolean = false
   quote: ConversationSelection | null = null
+  positions: ReadingHistory = new ReadingHistory()
   frames: Frame[] = []
   top: number = 0
   wide: boolean = false
@@ -42,6 +48,7 @@ export class Space {
   recoveries: string[] = []
   private captureTimer: number = 0
   private captureDirty: boolean = false
+  private captureId: string = ''
   private localWarning: boolean = false
   private topicsLoaded: boolean = false
   private listing: number = 0
@@ -87,10 +94,14 @@ export class Space {
     if (key === this.top) this.pop()
   }
 
-  switchTab(index: number): void {
+  switchTab(index: number, allDocuments: boolean = false): void {
+    if (index === this.tab) return
     this.guards.delete(0)
+    if (index === 0) this.todayVisited = true
+    this.allDocuments = index === 1 && allDocuments
+    if (index === 1) this.libraryVisited = true
+    this.flushCapture()
     this.tab = index
-    this.refresh++
   }
 
   enter(me: User | null): void {
@@ -99,12 +110,16 @@ export class Space {
     this.badge++
     this.user = me
     this.quote = null
+    this.positions.clear()
     this.frames = []
     this.top = 0
     this.guards.clear()
     this.topic = ''
     this.topics = []
     this.tab = 0
+    this.todayVisited = !!me
+    this.libraryVisited = false
+    this.allDocuments = false
     this.draft = ''
     this.book = null
     this.localWarning = false
@@ -112,6 +127,7 @@ export class Space {
     this.captureReady = false
     this.sending = false
     this.captureMode = 0
+    this.captureId = ''
     this.recoveries = []
     this.topicsLoaded = false
     if (me) this.restoreLocal(me.id)
@@ -131,6 +147,7 @@ export class Space {
       if (saved && this.book === book) {
         this.draft = saved.text
         this.captureMode = saved.mode
+        this.captureId = saved.requestId || ''
         this.topic = !this.topicsLoaded || this.topics.some(item => item.id === saved.topic) ? saved.topic : ''
       }
     } catch {
@@ -153,6 +170,7 @@ export class Space {
   }
 
   editCapture(text: string, mode: number, topic: string): void {
+    if (text !== this.draft || mode !== this.captureMode || topic !== this.topic) this.captureId = ''
     this.draft = text
     this.captureMode = mode
     this.topic = topic
@@ -165,12 +183,21 @@ export class Space {
     this.editCapture(this.draft, this.captureMode, topic)
   }
 
-  flushCapture(): void {
+  async prepareCapture(): Promise<string> {
+    if (!this.captureId) this.captureId = util.generateRandomUUID()
+    const requestId = this.captureId
+    this.captureDirty = true
+    await this.flushCapture()
+    return requestId
+  }
+
+  async flushCapture(): Promise<void> {
     clearTimeout(this.captureTimer)
     const book = this.book
     if (!this.captureDirty || !book) return
     this.captureDirty = false
-    book.saveQuick({ text: this.draft, topic: this.topic, mode: this.captureMode }).then(() => {
+    await book.saveQuick({ text: this.draft, topic: this.topic, mode: this.captureMode,
+      requestId: this.captureId || undefined }).then(() => {
       if (book === this.book) this.localWarning = false
     }).catch(() => {
       if (book !== this.book) return

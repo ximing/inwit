@@ -1,10 +1,12 @@
+import { Ui } from '../core/Layout'
+import { RowFace, rowFace, rowMeta, rowStatus } from '../core/Library'
 import { Space } from '../core/Space'
 import { DocumentListItem, Topic } from '../generated/models'
 
 export const PAPER = $r('app.color.paper')
 export const INK = $r('app.color.ink')
 export const BODY = $r('app.color.ink2')
-export const MUTED = $r('app.color.ink3')
+export const MUTED = $r('app.color.hint_text')
 export const RED = $r('app.color.accent_deep')
 export const ACCENT = $r('app.color.accent')
 export const WASH = $r('app.color.accent_soft')
@@ -12,8 +14,9 @@ export const SURFACE = $r('app.color.surface')
 export const LINE = $r('app.color.line')
 export const DIVIDER = $r('app.color.line_soft')
 export const SUBTLE = $r('app.color.bg_sunken')
-export const GREEN = $r('app.color.green')
-export const GOLD = $r('app.color.gold')
+export const GREEN = $r('app.color.success_text')
+export const GOLD = $r('app.color.amber_text')
+export const ON_FILL = $r('app.color.on_fill')
 
 export function dateText(value: string): string {
   const date = new Date(value)
@@ -22,13 +25,13 @@ export function dateText(value: string): string {
   if (date.toDateString() === now.toDateString()) {
     return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
   }
-  return (date.getFullYear() === now.getFullYear() ? '' : date.getFullYear() + ' 年 ') +
-    (date.getMonth() + 1) + ' 月 ' + date.getDate() + ' 日'
+  return (date.getFullYear() === now.getFullYear() ? '' : date.getFullYear() + '/') +
+    (date.getMonth() + 1) + '/' + date.getDate()
 }
 
 export function docTitle(doc: DocumentListItem): string {
-  return doc.title?.trim() || doc.description?.trim().split('\n')[0].slice(0, 40) ||
-    doc.preview?.trim().slice(0, 40) || '未命名文档'
+  const title = rowFace(doc).title
+  return title.length > 60 ? title.slice(0, 60) + '…' : title
 }
 
 export function sourceName(doc: DocumentListItem): string {
@@ -54,16 +57,20 @@ export function Glyph(icon: Resource, side: number, tint: ResourceColor) {
 @Component
 export struct IconButton {
   icon: Resource = $r('app.media.ic_plus')
-  label: string = ''
+  @Prop label: string = ''
   @Prop color: ResourceColor = BODY
   @Prop fill: ResourceColor = Color.Transparent
-  iconSize: number = 21
+  iconSize: number = Ui.icon
+  hitSide: number = Ui.touch
   action: () => void = () => {}
 
   build() {
     Button({ type: ButtonType.Circle }) {
-      Glyph(this.icon, this.iconSize, this.color)
-    }.width(42).height(42).backgroundColor(this.fill).accessibilityText(this.label).onClick(() => this.action())
+      Stack() {
+        Glyph(this.icon, this.iconSize, this.color)
+      }.height(31).width(31).borderRadius(16).backgroundColor(this.fill)
+    }.width(this.hitSide).height(this.hitSide).padding(0).backgroundColor(Color.Transparent)
+    .accessibilityText(this.label).onClick(() => this.action())
   }
 }
 
@@ -78,16 +85,17 @@ export struct Action {
 
   build() {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 7 }) {
+      Row({ space: 6 }) {
         if (this.busy) {
-          LoadingProgress().width(18).height(18).color(this.primary ? Color.White : RED)
+          LoadingProgress().width(16).height(16).color(this.primary ? ON_FILL : RED)
         } else if (this.icon) {
-          Glyph(this.icon, 18, this.primary ? Color.White : RED)
+          Glyph(this.icon, 16, this.primary ? ON_FILL : RED)
         }
-        Text(this.label).fontSize(15).fontWeight(FontWeight.Medium).maxLines(1)
-          .fontColor(this.primary ? Color.White : RED)
-      }
-    }.height(46).width('100%').borderRadius(14).backgroundColor(this.primary ? ACCENT : WASH)
+        Text(this.label).fontSize(14).fontWeight(FontWeight.Medium).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.primary ? ON_FILL : RED)
+      }.justifyContent(FlexAlign.Center).width('100%').height(Ui.button)
+      .borderRadius(Ui.controlRadius).backgroundColor(this.primary ? ACCENT : WASH)
+    }.height(Ui.touch).width('100%').padding(0).borderRadius(Ui.controlRadius).backgroundColor(Color.Transparent)
     .enabled(!this.disabled && !this.busy).opacity(this.disabled ? 0.5 : 1).onClick(() => this.action())
   }
 }
@@ -100,18 +108,19 @@ export struct Pill {
   action: () => void = () => {}
 
   build() {
-    Button({ type: ButtonType.Capsule }) {
-      Row({ space: 5 }) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 4 }) {
         if (this.icon) {
-          Glyph(this.icon, 15, this.selected ? RED : BODY)
+          Glyph(this.icon, 14, this.selected ? RED : BODY)
         }
-        Text(this.label).fontSize(13).fontColor(this.selected ? RED : BODY)
+        Text(this.label).fontSize(Ui.label).fontColor(this.selected ? RED : BODY)
           .fontWeight(this.selected ? FontWeight.Medium : FontWeight.Regular)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 175 })
-      }
-    }.height(36).padding({ left: 14, right: 14 }).backgroundColor(this.selected ? WASH : SURFACE)
-    .border({ color: this.selected ? $r('app.color.accent_line') : LINE, width: 0.7, radius: 20 })
-    .onClick(() => this.action())
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 165 })
+      }.height(Ui.chip).constraintSize({ minWidth: Ui.compactTouch }).justifyContent(FlexAlign.Center)
+      .padding({ left: 10, right: 10 }).backgroundColor(this.selected ? WASH : SURFACE)
+      .border({ color: this.selected ? $r('app.color.accent_line') : LINE, width: Ui.hairline, radius: Ui.controlRadius })
+    }.height(Ui.compactTouch).padding(0).borderRadius(Ui.controlRadius).backgroundColor(Color.Transparent)
+    .accessibilitySelected(this.selected).onClick(() => this.action())
   }
 }
 
@@ -120,6 +129,7 @@ export struct TopBar {
   @Consume app: Space
   @Prop title: string = ''
   @Prop sub: string = ''
+  @Prop detail: string = ''
   back: boolean = true
   icon?: Resource
   label: string = ''
@@ -129,45 +139,64 @@ export struct TopBar {
   right: () => void = () => {}
 
   build() {
-    Row({ space: 4 }) {
+    Row() {
       if (this.back) {
-        IconButton({ icon: $r('app.media.ic_chevron_left'), label: '返回', iconSize: 25, action: () => { this.app.back() } })
+        IconButton({ icon: $r('app.media.ic_chevron_left'), label: '返回', iconSize: 23, action: () => { this.app.back() } })
       }
-      Column({ space: 3 }) {
-        Text(this.title).fontSize(this.back ? 18 : 27).fontWeight(FontWeight.Bold).fontColor(INK)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Column({ space: 2 }) {
+        Row({ space: Ui.gap }) {
+          Text(this.title).fontSize(this.back ? Ui.heading : Ui.pageTitle).fontWeight(FontWeight.Bold).fontColor(INK)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.detail) {
+            Text(this.detail).fontSize(Ui.meta).fontColor(MUTED).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          }
+        }.width('100%')
         if (this.sub) {
-          Text(this.sub).fontSize(12).fontColor(MUTED).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.sub).fontSize(Ui.meta).fontColor(MUTED).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (this.icon) {
         IconButton({ icon: this.icon, label: this.label, action: this.action })
       }
       if (this.rightIcon) {
-        IconButton({ icon: this.rightIcon, label: this.rightLabel, action: this.right, fill: WASH, color: RED })
+        IconButton({ icon: this.rightIcon, label: this.rightLabel, action: this.right, color: RED })
       }
-    }.width('100%').padding({ left: this.back ? 6 : 20, right: 14, top: 9, bottom: 9 })
-    .constraintSize({ minHeight: this.back ? 56 : 70 })
+    }.width('100%').padding({ left: this.back ? 2 : Ui.edge, right: 6, top: 2, bottom: 2 })
+    .constraintSize({ minHeight: this.back ? 48 : Ui.top })
   }
 }
 
+// The indicator has a fixed width, so switching a label never moves its neighbours.
 @Component
 export struct Segments {
   @Prop labels: string[] = []
   @Prop index: number = 0
+  @Prop marked: number = -1
+  @Prop dense: boolean = false
   change: (index: number) => void = () => {}
 
   build() {
-    Row({ space: 3 }) {
+    Row() {
       ForEach(this.labels, (label: string, index: number) => {
-        Button(label, { type: ButtonType.Normal }).layoutWeight(1).borderRadius(10).height(36)
-          .padding({ left: 2, right: 2 }).labelStyle({ maxLines: 1, minFontSize: 12, maxFontSize: 14 })
-          .fontSize(14).fontColor(this.index === index ? RED : BODY)
-          .fontWeight(this.index === index ? FontWeight.Medium : FontWeight.Regular)
-          .backgroundColor(this.index === index ? SURFACE : Color.Transparent)
-          .onClick(() => this.change(index))
+        Button({ type: ButtonType.Normal }) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Row() {
+              Text(label).fontSize(this.dense ? Ui.label : 14).fontColor(this.index === index ? RED : BODY)
+                .fontWeight(this.index === index ? FontWeight.Bold : FontWeight.Regular)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (this.marked === index) {
+                Row().height(5).width(5).borderRadius(3).backgroundColor(ACCENT).margin({ left: 2 }).translate({ y: -5 })
+              }
+            }.height('100%').justifyContent(FlexAlign.Center)
+            Row().height(2).width(20).borderRadius(1).backgroundColor(this.index === index ? ACCENT : Color.Transparent)
+          }.width('100%').height('100%')
+        }.padding(0).borderRadius(0).layoutWeight(1).height(this.dense ? Ui.reader : Ui.compactTouch)
+        .backgroundColor(Color.Transparent).accessibilityText(label + (this.marked === index ? '，有待确认' : ''))
+        .accessibilitySelected(this.index === index)
+        .onClick(() => { if (index !== this.index) this.change(index) })
       }, (label: string) => label)
-    }.padding(4).borderRadius(14).backgroundColor(SUBTLE).width('100%')
+    }.width('100%').border({ width: { bottom: this.dense ? 0 : Ui.hairline }, color: LINE })
   }
 }
 
@@ -180,7 +209,7 @@ export struct Heading {
 
   build() {
     Row({ space: 8 }) {
-      Text(this.title).fontSize(18).fontWeight(FontWeight.Bold).fontColor(INK)
+      Text(this.title).fontSize(Ui.heading).fontWeight(FontWeight.Bold).fontColor(INK)
       if (this.hint) {
         Text(this.hint).fontSize(13).fontColor(MUTED)
       }
@@ -189,9 +218,9 @@ export struct Heading {
         Row({ space: 3 }) {
           Text(this.link).fontColor(RED).fontSize(13)
           Glyph($r('app.media.ic_chevron_right'), 14, RED)
-        }.height(36).onClick(() => this.action())
+        }.height(Ui.compactTouch).constraintSize({ minWidth: Ui.compactTouch }).onClick(() => this.action())
       }
-    }.width('100%').constraintSize({ minHeight: 36 })
+    }.width('100%').constraintSize({ minHeight: Ui.compactTouch })
   }
 }
 
@@ -217,7 +246,7 @@ export struct Hint {
           Text(this.detail).fontColor(MUTED).fontSize(13).lineHeight(20).textAlign(TextAlign.Center)
         }
       }
-    }.width('100%').padding({ top: 38, bottom: 38, left: 16, right: 16 })
+    }.width('100%').padding({ top: 26, bottom: 26, left: 16, right: 16 })
   }
 }
 
@@ -234,10 +263,10 @@ export struct LineItem {
   build() {
     Row({ space: 12 }) {
       if (this.icon) {
-        Glyph(this.icon, 21, this.tint)
+        Glyph(this.icon, 18, this.tint)
       }
       Column({ space: 4 }) {
-        Text(this.title).fontSize(16).fontColor(INK).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.title).fontSize(Ui.item).fontColor(INK).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.detail) {
           Text(this.detail).fontSize(13).lineHeight(19).fontColor(MUTED)
             .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -250,7 +279,7 @@ export struct LineItem {
       if (this.arrow) {
         Glyph($r('app.media.ic_chevron_right'), 16, MUTED)
       }
-    }.width('100%').constraintSize({ minHeight: 54 }).padding({ top: 13, bottom: 13 })
+    }.width('100%').constraintSize({ minHeight: 46 }).padding({ top: 10, bottom: 10 })
     .border({ width: { bottom: 0.5 }, color: LINE }).onClick(() => this.action())
   }
 }
@@ -259,46 +288,57 @@ export struct LineItem {
 export struct DocumentRow {
   @Consume app: Space
   @Prop doc: DocumentListItem
-  compact: boolean = false
+  @Prop compact: boolean = false
   onLong?: () => void
 
+  private sourceIcon(): Resource {
+    if (this.doc.fileMime === 'application/pdf') return $r('app.media.ic_file_text')
+    if (this.doc.kind === 'weekly_report') return $r('app.media.ic_book_marked')
+    if (this.doc.source === 'chat') return $r('app.media.ic_message_circle')
+    if (this.doc.source === 'screenshot') return $r('app.media.ic_image')
+    if (this.doc.source === 'import') return $r('app.media.ic_file')
+    return $r('app.media.ic_notebook_pen')
+  }
+
   build() {
-    Column({ space: 7 }) {
-      Row({ space: 7 }) {
-        Text(sourceName(this.doc)).fontSize(12).fontWeight(FontWeight.Medium)
-          .fontColor(this.doc.source === 'chat' ? GOLD : RED)
-        if (this.doc.topicTitle) {
-          Text('·  ' + this.doc.topicTitle).fontSize(12).fontColor(MUTED)
-            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        } else {
-          Blank()
-        }
-        Text(dateText(this.doc.updatedAt)).fontSize(12).fontColor(MUTED)
-      }.width('100%')
-      Text(docTitle(this.doc)).fontSize(17).lineHeight(24).fontColor(INK).fontWeight(FontWeight.Medium)
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (!this.compact && (this.doc.answer || this.doc.preview || this.doc.description)) {
-        Text(this.doc.answer || this.doc.preview || this.doc.description || '')
-          .fontSize(14).lineHeight(21).fontColor(BODY).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+    this.item(rowFace(this.doc))
+  }
+
+  @Builder
+  private item(face: RowFace) {
+    Row() {
+      Row({ space: 10 }) {
+        Column() {
+          Glyph(this.sourceIcon(), 17, this.doc.source === 'chat' ? GOLD : this.doc.fileMime === 'application/pdf' ? RED : BODY)
+        }.padding({ top: 2 })
+        Column({ space: Ui.small }) {
+          Text(face.title).fontSize(Ui.item).lineHeight(21).fontColor(INK)
+            .fontWeight(face.untitled ? FontWeight.Regular : FontWeight.Medium)
+            .maxLines(this.compact ? 1 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (!this.compact && face.excerpt) {
+            Text(face.excerpt).fontSize(Ui.label).lineHeight(19).fontColor(BODY)
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          Row({ space: 6 }) {
+            Text(rowMeta(this.doc, sourceName(this.doc))).fontSize(Ui.meta).fontColor(MUTED)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            if (rowStatus(this.doc)) {
+              Text(rowStatus(this.doc)).fontSize(Ui.meta).fontColor(this.doc.status === 'pending' ? GOLD : RED)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            Text(dateText(this.doc.updatedAt)).fontSize(Ui.meta).fontColor(MUTED).maxLines(1)
+          }.width('100%').constraintSize({ minHeight: 17 })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.alignItems(VerticalAlign.Top).layoutWeight(1)
+      .padding({ top: this.compact ? 9 : 12, bottom: this.compact ? 9 : 12 })
+      .accessibilityGroup(true).focusable(true)
+      .onClick(() => this.app.open('reader', this.doc.id))
+      .gesture(LongPressGesture().onAction(() => { if (this.onLong) this.onLong() }))
+      if (this.onLong) {
+        IconButton({ label: '管理文档，' + face.title.slice(0, 60), icon: $r('app.media.ic_ellipsis'),
+          iconSize: 17, color: MUTED, hitSide: Ui.compactTouch, action: () => { if (this.onLong) this.onLong() } })
       }
-      if (this.doc.status !== 'digested' || this.doc.cardCount || this.doc.proposedCount) {
-        Row({ space: 10 }) {
-          if (this.doc.status !== 'digested') {
-            Text(this.doc.status === 'failed' ? '消化失败' : '消化中…').fontSize(12)
-              .fontColor(this.doc.status === 'failed' ? RED : GOLD)
-          }
-          if (this.doc.cardCount) {
-            Text(this.doc.cardCount + ' 张卡片').fontSize(12).fontColor(MUTED)
-          }
-          if (this.doc.proposedCount) {
-            Text(this.doc.proposedCount + ' 张待确认').fontSize(12).fontColor(RED)
-          }
-        }
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 15, bottom: 15 })
-    .border({ width: { bottom: 0.6 }, color: LINE })
-    .onClick(() => this.app.open('reader', this.doc.id))
-    .gesture(LongPressGesture().onAction(() => { if (this.onLong) this.onLong() }))
+    }.width('100%').border({ width: { bottom: Ui.hairline }, color: LINE })
   }
 }
 
@@ -337,12 +377,12 @@ export struct Field {
       }
       if (this.multiline) {
         TextArea({ text: this.value, placeholder: this.hint }).onChange((v: string) => this.value = v)
-          .height(104).backgroundColor(SURFACE).borderRadius(14).fontColor(INK).placeholderColor(MUTED)
+          .height(96).backgroundColor(SURFACE).borderRadius(Ui.controlRadius).fontColor(INK).placeholderColor(MUTED)
           .border({ width: 0.7, color: LINE }).maxLength(this.max)
       } else {
         TextInput({ text: this.value, placeholder: this.hint }).onChange((v: string) => this.value = v)
           .type(this.secure ? InputType.Password : InputType.Normal)
-          .height(48).backgroundColor(SURFACE).borderRadius(14).fontColor(INK).placeholderColor(MUTED)
+          .height(Ui.touch).backgroundColor(SURFACE).borderRadius(Ui.controlRadius).fontColor(INK).placeholderColor(MUTED)
           .border({ width: 0.7, color: LINE }).maxLength(this.max)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)

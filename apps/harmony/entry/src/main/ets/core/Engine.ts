@@ -64,6 +64,9 @@ export function decodeMessage(raw: string, pdf: boolean): ReaderEvent | null {
       case 'assetNeeded': return { type: event.type, srcs: p.srcs.filter((x: unknown) =>
         typeof x === 'string' && x.startsWith('asset:')) };
       case 'linkClick': return typeof p.href === 'string' ? { type: event.type, href: p.href } : null;
+      case 'readingPosition':
+        return typeof p?.fraction === 'number' && p.fraction >= 0 && p.fraction <= 1
+          ? { type: event.type, number: p.fraction } : null;
       case 'selectionChange': case 'selectionAction':
         return { type: 'selection', action: p.action, passage: typeof p.anchor?.text === 'string' && p.anchor.text.trim()
           ? { text: p.anchor.text.trim(), block: p.anchor.blockIndex } : undefined };
@@ -90,15 +93,79 @@ export function editable(value: boolean): string {
   return command({ type: 'setEditable', payload: { editable: value } });
 }
 
-export function initialise(doc: DocumentDetail, notes: Annotation[], url: string, dark: boolean, edit: boolean): string {
+const textSizes = [15, 16, 18, 20];
+
+export function safePreset(value: number): number {
+  return Number.isInteger(value) && value >= 0 && value < textSizes.length * 2 ? value : 1;
+}
+
+export function readingStyle(doc: DocumentDetail, preset: number): string {
+  const value = safePreset(preset);
+  const date = new Date(doc.updatedAt || doc.createdAt);
+  const updated = Number.isFinite(date.getTime()) ? date.getFullYear() + '年' +
+    (date.getMonth() + 1) + '月' + date.getDate() + '日' : '';
+  const name = doc.title?.trim() || '';
+  return command({ type: 'setReading', payload: {
+    title: name === '未命名文档' ? '' : name.slice(0, 500), topic: doc.topicTitle?.trim().slice(0, 500) || '',
+    updated, size: textSizes[value % textSizes.length], roomy: value >= textSizes.length,
+  } });
+}
+
+export function readFrom(outline: boolean): string {
+  return command({ type: 'readFrom', payload: { target: outline ? 'outline' : 'start' } });
+}
+
+export function resumeReading(fraction: number): string {
+  if (!(fraction > 0 && fraction <= 1)) return '';
+  return command({ type: 'readFrom', payload: { target: 'position', fraction } });
+}
+
+interface Location {
+  version: string;
+  position: number;
+  pdf: boolean;
+}
+
+// Session-only navigation history. No titles, body text, signed URLs or
+// credentials. A different revision or a deep link always takes precedence.
+export class ReadingHistory {
+  private locations = new Map<string, Location>();
+
+  remember(id: string, version: string, pdf: boolean, position: number): void {
+    if (!id || !version || !Number.isFinite(position) || position < 0 ||
+        (pdf ? !Number.isInteger(position) : position > 1)) return;
+    this.locations.delete(id);
+    if (!position) return;
+    this.locations.set(id, { version, pdf, position });
+    if (this.locations.size > 40) {
+      const first = this.locations.keys().next();
+      if (!first.done) this.locations.delete(first.value);
+    }
+  }
+
+  lookup(id: string, version: string, pdf: boolean, anchor: string): number {
+    const saved = this.locations.get(id);
+    return !anchor && saved && saved.version === version && saved.pdf === pdf ? saved.position : 0;
+  }
+
+  clear(): void { this.locations.clear(); }
+}
+
+export function hasHeadings(doc: DocumentDetail): boolean {
+  const nodes = doc.contentJson?.content;
+  return Array.isArray(nodes) && nodes.some(item => item?.type === 'heading');
+}
+
+export function initialise(doc: DocumentDetail, notes: Annotation[], url: string, dark: boolean, edit: boolean,
+  preset = 1): string {
   const theme = dark ? 'dark' : 'light';
   if (url) {
     if (!/^https:\/\/[^/]+\/.+/.test(url)) throw new Error('PDF 地址不可用');
     return pdfThemeInjection(theme) + pdfOpenInjection(url) + pdfPaintInjection(pdfMarksFromAnnotations(notes));
   }
-  return command({ type: 'init', payload: { theme, platform: 'android' } }) +
+  return command({ type: 'init', payload: { theme, platform: 'harmony' } }) +
     command({ type: 'setContent', payload: { doc: displayedPmJson(doc) } }) + entities(doc, notes, false) +
-    editable(edit);
+    readingStyle(doc, preset) + editable(edit);
 }
 
 export function entities(doc: DocumentDetail, notes: Annotation[], pdf: boolean): string {

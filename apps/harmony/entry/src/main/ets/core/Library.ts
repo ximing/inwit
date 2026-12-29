@@ -51,3 +51,39 @@ export function unique<T extends { id: string }>(existing: T[], page: T[]): T[] 
 export function resultCount(data: SearchResult): number {
   return data.documents.length + data.annotations.length + data.cards.length;
 }
+
+export interface RowFace {
+  title: string;
+  excerpt: string;
+  untitled: boolean;
+}
+
+export function rowFace(doc: DocumentListItem): RowFace {
+  const name = doc.title?.trim();
+  const named = !!name && name !== '未命名文档';
+  // Clip before processing. A chat answer can be an entire long article.
+  for (const raw of [doc.preview, doc.description, doc.answer]) {
+    if (!raw) continue;
+    const line = raw.slice(0, 1024).trim().replace(/^#{1,6}\s+/gm, '').replace(/\s+/g, ' ');
+    if (!line) continue;
+    if (!named) return { title: line.slice(0, 240), excerpt: '', untitled: true };
+    if (line === name) continue;
+    const tail = line.slice(name.length);
+    const excerpt = line.startsWith(name) && /^[\s:：·—]/.test(tail) ? tail.replace(/^[\s:：·—]+/, '') : line;
+    if (excerpt) return { title: name, excerpt: excerpt.slice(0, 240), untitled: false };
+  }
+  return { title: named ? name : '空白文档', excerpt: '', untitled: !named };
+}
+
+export function rowStatus(doc: DocumentListItem): string {
+  if (doc.status === 'failed') return '消化失败';
+  if (doc.status === 'pending') return '消化中';
+  return doc.proposedCount ? doc.proposedCount + ' 张待确认' : '';
+}
+
+export function rowMeta(doc: DocumentListItem, source: string): string {
+  const items = [source];
+  if (doc.topicTitle) items.push(doc.topicTitle);
+  if (doc.cardCount && !rowStatus(doc)) items.push(doc.cardCount + ' 张卡片');
+  return items.join('  ·  ');
+}

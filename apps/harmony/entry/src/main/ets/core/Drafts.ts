@@ -10,6 +10,7 @@ export interface CaptureDraft {
   text: string;
   topic: string;
   mode: number;
+  requestId?: string;
 }
 
 export interface EditorDraft {
@@ -17,6 +18,7 @@ export interface EditorDraft {
   topic: string;
   content: PmDoc;
   updated: number;
+  requestId?: string;
 }
 
 export interface DraftSummary {
@@ -36,6 +38,10 @@ function order<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
+export function isRequestId(key: string): boolean {
+  return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key);
+}
+
 const validKey = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export class DraftBook {
@@ -52,12 +58,14 @@ export class DraftBook {
     const data = JSON.parse(raw);
     if (data?.owner !== this.owner || typeof data.text !== 'string' || data.text.length > 100000 ||
         typeof data.topic !== 'string' || ![0, 1, 2].includes(data.mode)) throw new Error('本机速记草稿读取失败');
-    return { text: data.text, mode: data.mode, topic: data.topic };
+    const draft: CaptureDraft = { text: data.text, mode: data.mode, topic: data.topic };
+    if (typeof data.requestId === 'string' && isRequestId(data.requestId)) draft.requestId = data.requestId;
+    return draft;
   }
 
   saveQuick(value: CaptureDraft): Promise<void> {
     const data = value.text ? JSON.stringify({ owner: this.owner, text: value.text,
-      topic: value.topic, mode: value.mode }) : null;
+      topic: value.topic, mode: value.mode, requestId: value.requestId }) : null;
     return order(() => this.io.replace(this.prefix + 'capture.json', data));
   }
 
@@ -83,7 +91,9 @@ export class DraftBook {
         data.content?.type !== 'doc' || !Array.isArray(data.content.content)) {
       throw new Error('草稿信息不完整，已保留本机文件');
     }
-    return { title: data.title, topic: data.topic, content: data.content, updated: data.updated };
+    const draft: EditorDraft = { title: data.title, topic: data.topic, content: data.content, updated: data.updated };
+    if (typeof data.requestId === 'string' && isRequestId(data.requestId)) draft.requestId = data.requestId;
+    return draft;
   }
 
   async summary(key: string): Promise<DraftSummary> {
@@ -97,10 +107,10 @@ export class DraftBook {
 
   save(key: string, value: EditorDraft): Promise<void> {
     const name = this.name(key);
-    // Persist only the editable body, title and topic. No remote document ID,
+    // Persist the editable fields and any pending creation receipt. No remote ID,
     // annotations, runtime image URLs, authentication or network response.
     const data = JSON.stringify({ owner: this.owner, key, title: value.title, topic: value.topic,
-      content: value.content, updated: value.updated });
+      content: value.content, updated: value.updated, requestId: value.requestId });
     return order(() => this.io.replace(name, data));
   }
 
@@ -114,6 +124,7 @@ export class DraftBook {
 // A slow snapshot for a previous revision cannot overwrite a newer draft.
 export class EditorJournal {
   private version = 0;
+  private requestId?: string;
   private pending: Promise<PmDoc> | null = null;
   private saved = -1;
   private closed = false;
@@ -126,14 +137,20 @@ export class EditorJournal {
   }
 
   async snapshot(title: string, topic: string, capture: () => Promise<PmDoc>,
-    onFailure: (error: Error) => void): Promise<PmDoc> {
+    onFailure: (error: Error) => void, requestId?: string): Promise<PmDoc> {
     if (this.closed) throw new Error('编辑器已关闭');
+    // Saving a copy and retrying the original are different actions, even if
+    // the text itself has not changed since the last checkpoint.
+    if (requestId !== this.requestId) {
+      this.requestId = requestId;
+      this.changed();
+    }
     const version = this.version;
     if (!this.pending) {
       this.pending = capture().then(async content => {
         if (this.closed || version !== this.version) return content;
         try {
-          await this.book.save(this.key, { title, topic, content, updated: Date.now() });
+          await this.book.save(this.key, { title, topic, content, updated: Date.now(), requestId });
           this.saved = version;
         } catch (error) {
           // Keep the server save available even if the phone is out of space.

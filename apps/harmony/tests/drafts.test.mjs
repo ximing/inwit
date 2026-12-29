@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DraftBook, EditorJournal } from '../build/tests/core/Drafts.js';
-import { isQuestion } from '../build/tests/core/Feed.js';
+import { capture as sendCapture, isQuestion } from '../build/tests/core/Feed.js';
 import { blank, saveDraft } from '../build/tests/core/Writer.js';
 import { textToPmDoc } from '../build/tests/generated/pm-doc.js';
 import { reply, session } from './fixture.mjs';
@@ -159,4 +159,44 @@ test('recovering an editor draft does not write online until explicitly saved as
   assert.deepEqual(calls.map(x => [x.method, x.path]), [['POST', '/api/documents']]);
   assert.equal(calls[0].data.topicId, 'climate');
   assert.deepEqual(calls[0].data.contentJson, restored.content);
+});
+
+test('capture request identity survives a restart for notes and questions, isolated between accounts', async () => {
+  const files = new Files();
+  const book = new DraftBook(files, 'owner');
+  const calls = session(() => reply({ id: 'record' }));
+  for (const mode of [1, 2]) {
+    const requestId = 'ea4fd26a-07b5-4ea8-971f-218ee80d613' + mode;
+    await book.saveQuick({ ...capture, mode, requestId });
+    assert.equal(await new DraftBook(files, 'other').quick(), null);
+    const restored = await new DraftBook(files, 'owner').quick();
+    await sendCapture(restored.text, restored.topic, restored.mode, restored.requestId);
+    assert.equal(calls.at(-1).data.requestId, requestId);
+    assert.equal(calls.at(-1).data.topicId, capture.topic);
+    assert.equal(Boolean(calls.at(-1).data.question), mode === 2);
+  }
+  await book.saveQuick({ ...capture, requestId: 'not-a-uuid' });
+  assert.deepEqual(await book.quick(), capture);
+});
+
+test('recover a pending copy under the same request ID, then discard that ID for later edits', async () => {
+  const files = new Files();
+  const book = new DraftBook(files, 'owner');
+  const journal = new EditorJournal(book, 'journal');
+  const first = 'a601a73c-794b-43cd-97c6-9d6b0be4f2e5';
+  const copy = '40abb4cc-dbb2-48e9-a570-c099d896315a';
+  const checkpoint = id => journal.snapshot('正文', 'study', async () => body('刚写下'), unexpected, id);
+  await checkpoint(first);
+  assert.equal((await book.read('journal')).requestId, first);
+  await checkpoint(copy);
+  const pending = await new DraftBook(files, 'owner').read('journal');
+  assert.equal(pending.requestId, copy);
+  const calls = session(({ data }) => reply({ ...data, id: 'confirmed' }));
+  await saveDraft(blank(pending.topic), pending.title, pending.content, false, pending.requestId);
+  assert.equal(calls[0].data.requestId, copy);
+  await journal.clear();
+  journal.changed();
+  await checkpoint();
+  assert.equal((await book.read('journal')).requestId, undefined);
+  assert.equal((await book.list()).length, 1);
 });

@@ -1,3 +1,4 @@
+import { Ui } from '../core/Layout'
 import { Today } from './Today'
 import { Session } from './Session'
 import { Review, ReviewSettingsPage } from './Review'
@@ -20,7 +21,7 @@ import { TokensPage } from './Tokens'
 import { Login } from './Login'
 import { Frame, message, Space } from '../core/Space'
 import { clearSession, connect, restoreAccount } from '../core/Platform'
-import { Action, ACCENT, Glyph, BODY, Hint, INK, LINE, MUTED, PAPER, RED, SURFACE, WASH } from '../ui/Elements'
+import { Action, ACCENT, Glyph, BODY, Hint, LINE, MUTED, ON_FILL, PAPER, RED } from '../ui/Elements'
 
 class Tab {
   title: string
@@ -117,62 +118,77 @@ struct Index {
 
   @Builder
   private tabItem(tab: Tab, index: number) {
-    Column({ space: 3 }) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        Glyph(tab.icon, 21, this.app.tab === index ? RED : MUTED)
-        if (index === 2 && this.app.due > 0) {
-          Text(this.app.due > 99 ? '99+' : String(this.app.due)).fontSize(10).fontColor(Color.White)
-            .padding({ left: 4, right: 4 }).constraintSize({ minWidth: 16 })
-            .height(16).textAlign(TextAlign.Center).borderRadius(9).backgroundColor(ACCENT)
-            .translate({ x: 13, y: -5 })
-        }
-      }
-      Text(tab.title).fontSize(11).fontColor(this.app.tab === index ? RED : BODY)
-        .fontWeight(this.app.tab === index ? FontWeight.Bold : FontWeight.Regular)
-    }.height(54).justifyContent(FlexAlign.Center).borderRadius(16)
-    .backgroundColor(this.app.tab === index ? WASH : Color.Transparent)
-    .width(this.app.wide ? 60 : '100%').onClick(() => this.app.switchTab(index))
-    .accessibilityGroup(true).accessibilityText(tab.title).id('tab-' + index)
+    Button({ type: ButtonType.Normal }) {
+      Stack({ alignContent: this.app.wide ? Alignment.Start : Alignment.Top }) {
+        Column({ space: 2 }) {
+          Stack({ alignContent: Alignment.TopEnd }) {
+            Glyph(tab.icon, Ui.icon, this.app.tab === index ? RED : MUTED)
+            if (index === 2 && this.app.due > 0) {
+              Text(this.app.due > 99 ? '99+' : String(this.app.due)).fontSize(10).fontColor(ON_FILL)
+                .padding({ left: 3, right: 3 }).constraintSize({ minWidth: 14 })
+                .height(14).textAlign(TextAlign.Center).borderRadius(7).backgroundColor(ACCENT)
+                .translate({ x: 12, y: -4 })
+            }
+          }
+          Text(tab.title).fontSize(Ui.navLabel).fontColor(this.app.tab === index ? RED : BODY)
+            .fontWeight(this.app.tab === index ? FontWeight.Bold : FontWeight.Regular).maxLines(1)
+        }.justifyContent(FlexAlign.Center).width('100%').height('100%')
+        Row().width(this.app.wide ? 2 : 20).height(this.app.wide ? 20 : 2).borderRadius(1)
+          .backgroundColor(this.app.tab === index ? ACCENT : Color.Transparent)
+      }.width('100%').height('100%')
+    }.width('100%').height(Ui.nav).padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+    .onClick(() => this.app.switchTab(index)).accessibilitySelected(this.app.tab === index)
+    .accessibilityText(tab.title + (index === 2 && this.app.due ? '，' + this.app.due + ' 张待复习' : ''))
+    .id('tab-' + index)
   }
 
   @Builder
   private rail() {
     Scroll() {
-      Column({ space: 13 }) {
-        Image($r('app.media.startIcon')).width(42).height(42).margin({ bottom: 24 })
+      Column({ space: Ui.gap }) {
+        Image($r('app.media.startIcon')).width(34).height(34).margin({ bottom: Ui.inset })
         ForEach(TABS, (item: Tab, i: number) => {
           this.tabItem(item, i)
         }, (item: Tab) => item.title)
-      }.padding({ top: 20, bottom: 20 }).width('100%')
-    }.width(84).height('100%').align(Alignment.Top).scrollBar(BarState.Off)
-    .border({ width: { right: 0.6 }, color: LINE })
+      }.padding({ top: Ui.edge, bottom: Ui.edge }).width('100%')
+    }.width(Ui.rail).height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+    .border({ width: { right: Ui.hairline }, color: LINE })
   }
 
   @Builder
   private bottom() {
-    Row({ space: 3 }) {
+    Row() {
       ForEach(TABS, (item: Tab, i: number) => {
         Column() { this.tabItem(item, i) }.layoutWeight(1)
       }, (item: Tab) => item.title)
-    }.width('100%').padding({ top: 6, bottom: 5, left: 8, right: 8 })
-    .backgroundColor(PAPER).border({ width: { top: 0.6 }, color: LINE })
+    }.width('100%').padding({ left: Ui.small, right: Ui.small })
+    .backgroundColor(PAPER).border({ width: { top: Ui.hairline }, color: LINE })
   }
 
   @Builder
   private home() {
-    if (this.app.tab === 1) {
-      Documents({ active: this.app.top === 0, revision: this.app.refresh })
-    } else if (this.app.tab === 3) {
-      Topics({ active: this.app.top === 0, revision: this.app.refresh })
-    } else if (this.app.tab === 4) {
-      Jobs({ active: this.app.top === 0, revision: this.app.refresh })
-    } else if (this.app.tab === 5) {
-      Me()
-    } else if (this.app.tab === 2) {
-      Review({ active: this.app.top === 0, revision: this.app.refresh })
-    } else {
-      Today({ active: this.app.top === 0, revision: this.app.refresh })
-    }
+    // Keep just the two reading entry points warm, never start a hidden tab.
+    Stack() {
+      if (this.app.todayVisited) {
+        Column() {
+          Today({ active: this.app.tab === 0 && this.app.top === 0, revision: this.app.refresh })
+        }.width('100%').height('100%').visibility(this.app.tab === 0 ? Visibility.Visible : Visibility.Hidden)
+      }
+      if (this.app.libraryVisited) {
+        Column() {
+          Documents({ active: this.app.tab === 1 && this.app.top === 0, revision: this.app.refresh })
+        }.width('100%').height('100%').visibility(this.app.tab === 1 ? Visibility.Visible : Visibility.Hidden)
+      }
+      if (this.app.tab === 3) {
+        Topics({ active: this.app.top === 0, revision: this.app.refresh })
+      } else if (this.app.tab === 4) {
+        Jobs({ active: this.app.top === 0, revision: this.app.refresh })
+      } else if (this.app.tab === 5) {
+        Me()
+      } else if (this.app.tab === 2) {
+        Review({ active: this.app.top === 0, revision: this.app.refresh })
+      }
+    }.width('100%').height('100%')
   }
 
   @Builder
@@ -254,7 +270,7 @@ struct Index {
       }
     }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor(PAPER)
     .onAreaChange((_, area) => {
-      this.app.wide = Number(area.width) >= 700
+      this.app.wide = Number(area.width) >= Ui.wide
     })
   }
 }

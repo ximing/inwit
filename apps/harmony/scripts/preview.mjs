@@ -1,5 +1,6 @@
 // Render compiled ArkUI against synthetic records, never an account or a
 // production service. The preview transport only exists in a temporary copy.
+import { article } from '../tests/article.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,7 +24,13 @@ for (const part of ['entry/src', 'entry/oh-package.json5', 'entry/build-profile.
   cpSync(join(root, part), join(project, part), { recursive: true });
 }
 const ets = join(project, 'entry/src/main/ets');
-const data = readFileSync(join(root, 'tests/preview.ets'), 'utf8').replace('PREVIEW_SCREEN', page);
+const readers = ['reader', 'readerMenu', 'readerIndex', 'readerCards', 'readerNotes'];
+const isReader = readers.includes(page);
+let data = readFileSync(join(root, 'tests/preview.ets'), 'utf8').replace('PREVIEW_SCREEN', page);
+if (isReader) {
+  data = data.replace(/"contentJson":\{.*?\},"cards":/, () => '"contentJson":' + JSON.stringify(article) + ',"cards":')
+    .replace('"questions":[],"acceptance":"accepted"', '"questions":[],"anchorText":"熟悉感","acceptance":"proposed"');
+}
 writeFileSync(join(ets, 'core/Platform.ets'), data);
 writeFileSync(join(ets, 'core/DraftFiles.ets'),
   readFileSync(join(root, 'tests/preview-drafts.ets'), 'utf8').replace('PREVIEW_SCREEN', page));
@@ -31,15 +38,17 @@ const tabs = ['today', 'docs', 'review', 'topics', 'jobs', 'me'];
 const index = join(ets, 'pages/Index.ets');
 const initial = page === 'login' ? '' : tabs.includes(page)
   ? 'this.app.switchTab(' + tabs.indexOf(page) + ')'
-  : page === 'create' ? 'this.app.switchTab(1)'
+  : page === 'create' || page === 'filters' ? 'this.app.switchTab(1)'
+  : isReader ? "this.app.open('reader', 'doc-1')"
   : page === 'answer' ? "this.app.open('session')"
   : page === 'chat' ? "this.app.open('chat', '', 'history:chat-1')" : "this.app.open('" + page + "', 'doc-1')";
 writeFileSync(index, readFileSync(index, 'utf8').replace('this.app.enter(await restoreAccount())',
   "this.app.draftDir = 'preview'\n      this.app.enter(await restoreAccount())\n      " + initial));
-if (page === 'create') {
+if (page === 'create' || page === 'filters') {
   const documents = join(ets, 'pages/Documents.ets');
+  const state = page === 'create' ? 'creating' : 'filters';
   writeFileSync(documents, readFileSync(documents, 'utf8')
-    .replace('@State creating: boolean = false', '@State creating: boolean = true'));
+    .replace('@State ' + state + ': boolean = false', '@State ' + state + ': boolean = true'));
 }
 if (page === 'answer') {
   const session = join(ets, 'pages/Session.ets');
@@ -52,6 +61,38 @@ const ability = join(ets, 'entryability/EntryAbility.ets');
 const theme = process.env.DARK ? 'dark' : 'light';
 writeFileSync(ability, readFileSync(ability, 'utf8').replace(
   "store.getSync('theme', 'system') as string", "'" + theme + "'"));
+const frames = sizes.length ? sizes : ['360x780', '820x780'];
+if (frames.some(size => !/^\d{3,4}x\d{3,4}$/.test(size))) throw new Error('Expected WIDTHxHEIGHT in vp');
+if (isReader) {
+  // The native previewer greys out the entire window for Web. Render the
+  // unmodified HTML/bridge in Chrome, then let ArkUI lay out the actual bars.
+  const reader = join(ets, 'pages/Reader.ets');
+  const source = readFileSync(reader, 'utf8');
+  const bar = Number(/readonly reader = (\d+)/.exec(readFileSync(join(ets, 'core/Layout.ts'), 'utf8'))?.[1]);
+  if (!bar || !source.includes('if (this.renderWeb) {')) throw new Error('Check the native reading layout');
+  const shots = frames.map(size => {
+    const [width, height] = size.split('x').map(Number);
+    const file = 'article-' + size + '.png';
+    return { file, path: join(ets, '../resources/rawfile', file), width, height: height - bar, theme,
+      outline: page === 'readerIndex' };
+  });
+  execFileSync(process.execPath, ['scripts/check-viewers.mjs'], { cwd: root, stdio: 'inherit',
+    env: { ...process.env, INWIT_READER_PREVIEWS: JSON.stringify(shots) } });
+  const elements = shots.map(shot =>
+    'if (this.previewWidth === ' + shot.width + ' && this.previewHeight === ' + shot.height + ') {\n' +
+    "  Image($rawfile('" + shot.file + "')).objectFit(ImageFit.Contain).width('100%').height('100%')\n}").join(' else ');
+  const content = 'Column() {\n' + elements + "\n}.width('100%').height('100%').onAreaChange((_, area) => {\n" +
+    'this.previewWidth = Math.round(Number(area.width)); this.previewHeight = Math.round(Number(area.height))\n})';
+  const start = source.indexOf('if (this.renderWeb) {');
+  const end = source.indexOf('if (this.webError || !this.ready)', start);
+  if (end < 0) throw new Error('Check reader status layer');
+  writeFileSync(reader, (source.slice(0, start) + content + '\n        ' + source.slice(end))
+    .replace('@State ready: boolean = false',
+      '@State previewWidth: number = 0\n  @State previewHeight: number = 0\n  @State ready: boolean = false')
+    .replace('if (doc.status ===', 'this.ready = true\n      if (doc.status ===')
+    .replace('@State tab: number = 0', '@State tab: number = ' + (page === 'readerCards' ? 1 : page === 'readerNotes' ? 2 : 0))
+    .replace('@State actionMenu: boolean = false', '@State actionMenu: boolean = ' + (page === 'readerMenu')));
+}
 const buildLog = openSync(join(out, 'build.log'), 'w');
 try {
   execFileSync('bash', ['scripts/build.sh'], { cwd: project, stdio: ['ignore', buildLog, buildLog] });
@@ -114,7 +155,7 @@ async function capture(size) {
   }
 }
 
-for (const size of sizes.length ? sizes : ['360x780', '820x780']) await capture(size);
+for (const size of frames) await capture(size);
 // Keep logs and the disposable copy only when a capture fails.
 rmSync(out, { recursive: true, force: true, maxRetries: 3 });
 await import('./gallery.mjs');

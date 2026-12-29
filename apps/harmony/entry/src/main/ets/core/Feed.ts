@@ -56,12 +56,12 @@ export function isQuestion(value: string, mode: number): boolean {
   return mode === 2 || (mode === 0 && /[?？]\s*$/.test(value.trim()));
 }
 
-export function capture(draft: string, topic: string, mode: number): Promise<Document> {
+export function capture(draft: string, topic: string, mode: number, requestId?: string): Promise<Document> {
   const value = draft.trim();
   if (!value) throw new Error('请输入笔记或问题');
   const topicId = topic || undefined;
-  return isQuestion(value, mode) ? api.createChat({ question: value, topicId })
-    : api.createDocument({ contentJson: textToPmDoc(value), topicId });
+  return isQuestion(value, mode) ? api.createChat({ question: value, topicId, requestId })
+    : api.createDocument({ contentJson: textToPmDoc(value), topicId, requestId });
 }
 
 const jobNames: Record<string, string> = {
@@ -75,5 +75,5 @@ export function statusName(status: string): string {
   return status === 'done' ? '已完成' : status === 'pending' ? '排队中' : status === 'running' ? '正在处理' : '失败';
 }
 export function todayText(date: Date): string {
-  return (date.getMonth() + 1) + ' 月 ' + date.getDate() + ' 日  ·  星期' + '日一二三四五六'[date.getDay()];
+  return (date.getMonth() + 1) + '月' + date.getDate() + '日  周' + '日一二三四五六'[date.getDay()];
 }

@@ -152,3 +152,50 @@ test('card edits retain question IDs and detect a question changed on another de
   await assert.rejects(writeCard(card, '记忆', '', '', '间隔，间隔', next), /卡片已被修改/);
   assert.equal(calls.length, 1);
 });
+
+const revision = '2026-12-29T08:00:00.001Z';
+const requestId = '17d6a04c-2e93-44e7-a7b1-46f23c4abf88';
+
+test('condition writes on the version just read and expose a concurrent edit as a recoverable conflict', async () => {
+  const calls = session(({ method }) => method === 'GET' ? reply({ ...base, updatedAt: revision }) :
+    reply({ error: { code: 'DOCUMENT_VERSION_CONFLICT' } }, 409));
+  await assert.rejects(saveDraft(base, base.title, pm('待保存'), false), Conflict);
+  await assert.rejects(saveInfo(base, '改名', base.topicId), Conflict);
+  assert.deepEqual(calls.map(x => x.method), ['GET', 'PUT', 'GET', 'PUT']);
+  assert.deepEqual(calls[1].data, { expectedUpdatedAt: revision, contentJson: pm('待保存') });
+  assert.deepEqual(calls[3].data, { expectedUpdatedAt: revision, title: '改名' });
+});
+
+test('a lost PUT receipt is acknowledged without enqueueing the same save again', async () => {
+  const record = { ...base, contentJson: pm('已经保存'), title: '改名', topicId: 'art', updatedAt: revision };
+  const calls = session(() => reply(record));
+  const result = await saveDraft(base, '改名', pm('已经保存'), false);
+  assert.equal(result.updatedAt, revision);
+  assert.equal(result.topicId, 'art');
+  await saveInfo(base, '改名', 'art');
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'GET']);
+});
+
+test('new documents and explicit copies retain their own IDs across interrupted replies', async () => {
+  const calls = session(({ data }) => {
+    if (!calls.filter(c => c.method === 'POST').slice(1).length) throw new Error('回复中断');
+    return reply({ ...data, id: 'created' });
+  });
+  await assert.rejects(saveDraft(blank('study'), '读书', pm('正文'), false, requestId), /回复中断/);
+  const created = await saveDraft(blank('study'), '读书', pm('正文'), false, requestId);
+  assert.equal(created.id, 'created');
+  assert.deepEqual(calls[0].data, calls[1].data);
+  assert.equal(calls[0].data.requestId, requestId);
+  const copyId = '3a26ae13-3df0-454f-8653-77fded19bd81';
+  await saveDraft(base, '读书', pm('正文'), true, copyId);
+  assert.equal(calls[2].data.requestId, copyId);
+});
+
+test('a receipt with changed or deleted content never replaces the local baseline', async () => {
+  session(() => reply({ ...base, title: '新标题' }));
+  await assert.rejects(saveDraft(blank(''), base.title, pm('正文'), false, requestId), Conflict);
+  session(() => reply({ error: { code: 'DOCUMENT_REQUEST_CONFLICT' } }, 409));
+  await assert.rejects(saveDraft(blank(''), base.title, pm('追加'), false, requestId), Conflict);
+  session(() => reply({ error: { code: 'DOCUMENT_NOT_FOUND' } }, 404));
+  await assert.rejects(saveDraft(base, base.title, pm('正文'), true, requestId), Conflict);
+});

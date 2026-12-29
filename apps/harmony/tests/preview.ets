@@ -41,7 +41,7 @@ async function fixture(path: string, method: string, body: string | undefined, t
   if (endpoint === '/api/documents') value = '{"items":[{"id":"doc-1","title":"间隔效应与长期记忆","topicTitle":"认知科学","source":"paste","preview":"与其在一天内重复阅读，不如把复习分散在几天里。","status":"digested","cardCount":4,"proposedCount":2,"updatedAt":"NOW"},{"id":"d2","title":"为什么我们总会低估完成任务的时间？","source":"chat","answer":"心理学家把这种倾向称为计划谬误。","status":"digested","cardCount":1,"proposedCount":0,"updatedAt":"NOW"},{"id":"d3","title":"街角与街区的尺度","source":"import","fileMime":"application/pdf","topicTitle":"城市观察","status":"pending","updatedAt":"NOW"}],"total":3}'
   if (endpoint === '/api/documents/pdf-sample') value = '{"id":"pdf-sample","title":"PDF 示例","status":"digested","fileMime":"application/pdf","cards":[]}'
   if (endpoint === '/api/documents/pdf-sample/file') value = '{"url":"https://fixture.invalid/sample.pdf","mime":"application/pdf"}'
-  if (endpoint === '/api/documents/doc-1') value = '{"id":"doc-1","title":"间隔效应与长期记忆","topicTitle":"认知科学","status":"digested","contentJson":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"把复习分散到几天里，比在同一天集中复习更有利于长期记忆。"}]}]},"cards":[{"id":"c1","concept":"间隔效应","example":"学习后第二天、第四天和第七天再回顾。","questions":[],"acceptance":"accepted"}]}'
+  if (endpoint === '/api/documents/doc-1') value = '{"id":"doc-1","title":"间隔效应与长期记忆","topicId":"t","topicTitle":"认知科学","status":"digested","contentJson":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"把复习分散到几天里，比在同一天集中复习更有利于长期记忆。"}]}]},"cards":[{"id":"c1","concept":"间隔效应","example":"学习后第二天、第四天和第七天再回顾。","questions":[],"acceptance":"accepted"}]}'
   if (endpoint === '/api/documents/doc-1') {
     if (scratch) value = scratch
     if (method === 'PUT' && body) {

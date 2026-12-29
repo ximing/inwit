@@ -39,13 +39,41 @@ let transport: Transport;
 let current = '';
 let handoff = '';
 let generation = 0;
+let readRevision = 0;
 const pendingReads = new Map<string, Promise<Reply>>();
 
 // The badge, visible page and foreground hooks frequently request the same
 // list at once. Keep only the in-flight bytes, never auth or editing requests.
 // Each caller parses its own copy. Mutations and sync events break sharing.
 export function invalidateReads(): void {
+  readRevision++;
   pendingReads.clear();
+}
+
+// A tab keeps its own rendered list. Do not retain any response, credentials
+// or hidden timers here. A write or sync event invalidates even hidden tabs.
+export class RecentView {
+  private revision = -1;
+  private reads = -1;
+  private loadedAt = -1;
+
+  clear(): void { this.loadedAt = -1; }
+
+  begin(revision: number): () => void {
+    this.clear();
+    const start = readRevision;
+    // Call only for a successful load that is still the current render.
+    return () => {
+      this.reads = start;
+      this.revision = revision;
+      this.loadedAt = Date.now();
+    };
+  }
+
+  remaining(revision: number, now = Date.now()): number {
+    if (this.reads !== readRevision || this.revision !== revision || this.loadedAt < 0 || now < this.loadedAt) return 0;
+    return Math.max(0, 5000 - (now - this.loadedAt));
+  }
 }
 
 function shareable(path: string): boolean {

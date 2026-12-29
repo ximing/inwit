@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { session, reply } from './fixture.mjs';
-import { invalidateReads, request, setSession } from '../build/tests/core/Client.js';
+import { invalidateReads, RecentView, request, setSession } from '../build/tests/core/Client.js';
 import { loadHome, homeBusy } from '../build/tests/core/Feed.js';
 
 const today = '/api/review/today?reviewProtocol=2';
@@ -101,4 +101,30 @@ test('a slow report does not block recent notes or the due badge, and work polli
   assert.equal(homeBusy(finished), false);
   assert.equal(finished.report.title, '本周');
   assert.equal(finished.today.total, 7);
+});
+
+test('rapid tab switches reuse only the current successful list and never delay explicit invalidation', async () => {
+  const calls = session(() => reply({}));
+  const view = new RecentView();
+  assert.equal(view.remaining(1), 0);
+  const ready = view.begin(1);
+  assert.equal(view.remaining(1), 0);
+  ready();
+  assert.ok(view.remaining(1) > 0);
+  assert.equal(view.remaining(1, Date.now() + 5000), 0);
+  assert.equal(view.remaining(1, 0), 0);
+  assert.equal(view.remaining(2), 0);
+  await request('/api/documents/doc', { method: 'PUT' });
+  assert.equal(view.remaining(1), 0);
+  assert.equal(calls.length, 1);
+  const trailing = view.begin(2);
+  invalidateReads();
+  trailing();
+  assert.equal(view.remaining(2), 0);
+  view.begin(2)();
+  view.clear();
+  assert.equal(view.remaining(2), 0);
+  view.begin(2)();
+  setSession('different-account');
+  assert.equal(view.remaining(2), 0);
 });

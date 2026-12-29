@@ -1,3 +1,4 @@
+import { util } from '@kit.ArkTS'
 import { preferences } from '@kit.ArkData'
 import { Frame, Space, message } from '../core/Space'
 import { ApiError } from '../core/Client'
@@ -25,6 +26,8 @@ export struct TopicPage {
   @State summary: MapSummary | null = null
   @State tab: number = 0
   @State draft: string = ''
+  private submittedText: string = ''
+  private submittedId: string = ''
   @State input: boolean = false
   @State loading: boolean = true
   @State refreshing: boolean = false
@@ -126,7 +129,13 @@ export struct TopicPage {
     this.busy = true
     const text = this.draft
     try {
-      const doc = await capture(text, this.frame.id, 0)
+      if (!this.submittedId || this.submittedText !== text) {
+        this.submittedId = util.generateRandomUUID()
+        this.submittedText = text
+      }
+      const doc = await capture(text, this.frame.id, 0, this.submittedId)
+      this.submittedText = ''
+      this.submittedId = ''
       if (this.draft === text) this.draft = ''
       this.input = false
       if (this.frame.key === this.app.top) this.app.open('reader', doc.id)

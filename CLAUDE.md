@@ -11,7 +11,7 @@ Inwit — 一个「扔进去、AI 消化、催你复习」的学习伴侣。pnpm
 - `apps/server` — Fastify 5 + drizzle-orm + PostgreSQL 后端服务，以及独立异步 `worker` 进程
 - `apps/web` — Vite + React 19 + `@rabjs/react` + react-router + Tiptap Web 应用（同时作为桌面壳加载的远端站点）。纸张编辑器在 `apps/web/src/pages/docs/paper-editor.tsx`
 - `apps/mobile` — Expo + React Native + `expo-router` + `@rabjs/react` 移动端应用
-- `apps/harmony` — HarmonyOS 手机、折叠屏与平板客户端，ArkTS + ArkUI。见 [构建与验收](apps/harmony/README.md)
+- `apps/harmony` — HarmonyOS 手机、折叠屏与平板客户端，ArkTS + ArkUI。见 [界面规范](apps/harmony/DESIGN.md) 和 [构建与验收](apps/harmony/README.md)
 - `apps/desktop` — Tauri 2 桌面壳（加载 dev 或线上 Web 站点，提供系统菜单、托盘、全局快捷键与区域截图）
 - `packages/dto` — 跨端共享的 Zod Schema 与类型定义（API 契约唯一来源）
 - `packages/doc-schema` — 跨端共享的 ProseMirror / Tiptap 文档 Schema、块扩展与锚点定位

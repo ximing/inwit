@@ -19,3 +19,11 @@ export async function saveAppearance(context: common.UIAbilityContext, theme: st
   } catch { throw new Error('外观设置未能保存，请检查可用空间') }
   setAppearance(context, theme)
 }
+
+export async function storeReading(context: common.UIAbilityContext, preset: number): Promise<void> {
+  try {
+    const store = preferences.getPreferencesSync(context, { name: 'inwit' })
+    await store.put('readingPreset', preset)
+    await store.flush()
+  } catch { throw new Error('阅读设置未能保存，请检查可用空间') }
+}

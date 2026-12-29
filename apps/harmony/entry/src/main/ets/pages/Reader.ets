@@ -1,3 +1,5 @@
+import { Ui } from '../core/Layout'
+import { storeReading } from '../core/Appearance'
 import { util } from '@kit.ArkTS'
 import { EditorJournal } from '../core/Drafts'
 import { webview } from '@kit.ArkWeb'
@@ -5,7 +7,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { Frame, Space, message } from '../core/Space'
 import { EnginePort, entities, editable, focusEntity, formatting, fromNote, initialise, Passage, ReaderEvent,
-  signedImages, themeScript } from '../core/Engine'
+  hasHeadings, readFrom, readingStyle, resumeReading, safePreset, signedImages, themeScript } from '../core/Engine'
 import { blank, Conflict, saveDraft, saveInfo } from '../core/Writer'
 import { uploadAsset } from '../core/Media'
 import { SAVE_DEBOUNCE_MS } from '../generated/editor-session'
@@ -17,7 +19,7 @@ import { acceptCard, acceptProposedCards, deleteAnnotation, deleteDocument, enqu
 import { Annotation, DocumentCard, DocumentDetail, PmDoc } from '../generated/models'
 import { Mindmap } from '../ui/Mindmap'
 import { EditorTools, PassageEditor } from '../ui/EditorTools'
-import { ACCENT, Action, BODY, dateText, Field, GOLD, GREEN, Heading, Hint, IconButton, INK, LINE,
+import { ACCENT, Action, BODY, dateText, Field, Glyph, GOLD, GREEN, Heading, Hint, IconButton, INK, LINE,
   LineItem, MUTED, PAPER, Pill, RED, Segments, SURFACE, TopBar, TopicStrip, WASH } from '../ui/Elements'
 
 @Component
@@ -28,6 +30,7 @@ export struct Reader {
   @Prop @Watch('remote') revision: number
   @StorageLink('foreground') @Watch('wake') foreground: boolean = true
   @StorageLink('theme') @Watch('themeChanged') theme: string = 'system'
+  @StorageLink('readingPreset') readingPreset: number = 1
   @State doc: DocumentDetail | null = null
   @State notes: Annotation[] = []
   @State tab: number = 0
@@ -59,10 +62,13 @@ export struct Reader {
   @State focused: string = ''
   @State picture: string = ''
   @State actionMenu: boolean = false
+  @State topicMenu: boolean = false
   @State renderWeb: boolean = true
   private controller: webview.WebviewController = new webview.WebviewController()
   private port: EnginePort = new EnginePort()
   private journal: EditorJournal | null = null
+  private createRequest: string = ''
+  private copyRequest: string = ''
   private checkpointTimer: number = 0
   private saveTimer: number = 0
   private loadTimer: number = 0
@@ -73,6 +79,7 @@ export struct Reader {
   private closed: boolean = false
   private busyInit: boolean = false
   private url: string = ''
+  private pendingPage: number = 0
   private draftNote: string = ''
   private href: string = ''
   private anchor: string = ''
@@ -110,6 +117,7 @@ export struct Reader {
   private back(): void {
     if (this.askFor) this.askFor = ''
     else if (this.form) this.formBack()
+    else if (this.actionMenu && this.topicMenu) this.topicMenu = false
     else if (this.actionMenu) this.actionMenu = false
     else if (this.working || this.saving) this.app.notify('请等当前操作完成')
     else if (this.editing && this.dirty) {
@@ -120,7 +128,7 @@ export struct Reader {
         this.app.ask('将修改保留在本机？', '稍后可从「今日」或「文档」继续编辑，保存时会新建一份副本。',
           '暂存并退出', () => this.keepLocal())
       }
-    } else if (this.tab) this.tab = 0
+    } else if (this.marquee || this.tab) this.changeView(0)
     else this.app.finish(this.frame.key)
   }
 
@@ -148,19 +156,31 @@ export struct Reader {
     this.loading = !this.doc
     this.error = ''
     try {
-      const doc = await getDocument(id)
-      if (token !== this.loadId || this.editing) return
-      const notes = await listDocumentAnnotations(id).catch((e: Error) => {
+      const annotations = listDocumentAnnotations(id).catch((e: Error) => {
         if (token === this.loadId) this.notesError = message(e)
         return null
       })
+      const doc = await getDocument(id)
+      if (token !== this.loadId || this.editing) return
       const pdf = doc.fileMime === 'application/pdf'
       let url = this.url
       if (pdf && !url) url = (await getDocumentFile(id)).url
       if (token !== this.loadId || this.editing) return
-      if (notes) { this.notes = notes; this.notesError = '' }
       const reset = !this.doc || this.pdf !== pdf || (!pdf &&
         (!jsonEqual(doc.contentJson, this.doc.contentJson) || doc.answer !== this.doc.answer))
+      // Show the body as soon as it arrives on a plain open. Deep links
+      // need the marks first so that locate() sees the correct paragraph.
+      const immediate = !this.doc && !this.anchor
+      if (immediate) {
+        this.port.pdf = pdf
+        this.pdf = pdf
+        this.url = url
+        this.title = doc.title || ''
+        this.doc = doc
+      }
+      const notes = await annotations
+      if (token !== this.loadId || this.editing) return
+      if (notes) { this.notes = notes; this.notesError = '' }
       this.pdf = pdf
       this.port.pdf = pdf
       this.url = url
@@ -168,8 +188,8 @@ export struct Reader {
       this.title = doc.title || ''
       this.pageCount = doc.pageCount || this.pageCount
       if (this.ready) {
-        if (reset) await this.run(initialise(doc, this.notes, url, this.dark(), false))
-        else await this.run(entities(doc, this.notes, pdf))
+        if (reset && !immediate) await this.run(initialise(doc, this.notes, url, this.dark(), false, this.readingPreset))
+        else await this.run(entities(doc, this.notes, pdf) + (pdf ? '' : readingStyle(doc, this.readingPreset)))
       }
       if (doc.status === 'pending' || this.deadline > Date.now()) this.poll()
     } catch (e) {
@@ -194,6 +214,30 @@ export struct Reader {
     if (this.ready) this.send(themeScript(this.dark(), this.pdf))
   }
 
+  private setReading(value: number): void {
+    if (this.pdf || !this.doc || !this.ready) return
+    this.readingPreset = safePreset(value)
+    this.send(readingStyle(this.doc, this.readingPreset))
+    storeReading(this.getUIContext().getHostContext() as common.UIAbilityContext, this.readingPreset)
+      .catch(() => this.app.notify('本次已调整，下次打开可能需要重新设置'))
+  }
+
+  private changeView(index: number): void {
+    if (this.marquee) {
+      this.marquee = false
+      this.send(pdfMarqueeInjection(false))
+    }
+    this.actionMenu = false
+    this.askFor = ''
+    this.selection = null
+    this.tab = index
+  }
+
+  private jumpStart(outline: boolean): void {
+    this.changeView(0)
+    this.send(readFrom(outline))
+  }
+
   private async run(script: string): Promise<void> {
     if (this.closed) throw new Error('阅读页已关闭')
     try { await this.controller.runJavaScript(script) }
@@ -210,8 +254,15 @@ export struct Reader {
     if (!this.doc || this.busyInit || this.ready || this.closed) return
     this.busyInit = true
     try {
-      await this.run(initialise(this.doc, this.notes, this.url, this.dark(), this.editing))
+      const doc = this.doc
+      const notes = this.notes
+      const position = this.editing ? 0 : this.app.positions.lookup(doc.id, doc.updatedAt, this.pdf, this.anchor)
+      this.pendingPage = this.pdf ? position : 0
+      await this.run(initialise(doc, notes, this.url, this.dark(), this.editing, this.readingPreset) +
+        (this.pdf ? '' : resumeReading(position)))
+      if (this.closed) return
       this.ready = true
+      if (notes !== this.notes) this.send(entities(doc, this.notes, this.pdf))
       clearTimeout(this.readyTimer)
       this.webError = ''
       if (this.anchor && !this.pdf) this.locate()
@@ -263,8 +314,15 @@ export struct Reader {
     } else if (event.type === 'loaded') {
       this.pageCount = event.number || 0
       if (this.anchor) this.locate()
-    } else if (event.type === 'page') {
-      this.currentPage = event.number || 0
+      else if (this.pendingPage > 0 && this.pendingPage < this.pageCount) this.go(this.pendingPage)
+      this.pendingPage = 0
+    } else if (event.type === 'page' || event.type === 'readingPosition') {
+      const position = event.number || 0
+      if (this.pdf) this.currentPage = position
+      if (this.doc && this.active && this.foreground && !this.editing && !this.tab && !this.anchor &&
+        (this.ready || this.pdf) && !this.pendingPage) {
+        this.app.positions.remember(this.doc.id, this.doc.updatedAt, this.pdf, position)
+      }
     }
   }
 
@@ -272,19 +330,19 @@ export struct Reader {
     if (!this.ready || this.webError || this.working) return
     this.loadId++
     clearTimeout(this.loadTimer)
-    this.actionMenu = false
-    this.tab = 0
-    this.selection = null
+    this.changeView(0)
     this.startJournal()
     this.editing = true
     this.send(editable(true))
   }
 
-  private startJournal(key: string = ''): void {
+  private startJournal(key: string = '', pending: string = ''): void {
     this.journal?.close()
     this.localSaved = false
     this.localWarning = ''
-    if (this.app.book) this.journal = new EditorJournal(this.app.book, key || util.generateRandomUUID())
+    this.createRequest = pending || util.generateRandomUUID()
+    this.copyRequest = ''
+    if (this.app.book) this.journal = new EditorJournal(this.app.book, key || this.createRequest)
   }
 
   private async resumeDraft(): Promise<void> {
@@ -295,7 +353,7 @@ export struct Reader {
       if (!book) throw new Error('无法访问本机草稿')
       const saved = await book.read(this.frame.anchor)
       if (this.closed || this.app.book !== book) return
-      this.startJournal(this.frame.anchor)
+      this.startJournal(this.frame.anchor, saved.requestId || '')
       this.anchor = ''
       // Never reuse the source document ID. Recovery is local until the user
       // explicitly saves a new copy, even during background transitions.
@@ -327,7 +385,7 @@ export struct Reader {
     if (!this.journal) return capture()
     return this.journal.snapshot(this.title, this.doc?.topicId || '', capture, () => {
       this.localWarning = '本机草稿写入失败，请检查可用空间'
-    })
+    }, this.copyRequest || (this.doc?.id ? undefined : this.createRequest))
   }
 
   private async checkpoint(): Promise<void> {
@@ -374,6 +432,7 @@ export struct Reader {
     const title = this.title
     this.saving = true
     clearTimeout(this.saveTimer)
+    if (copy && !this.copyRequest) this.copyRequest = util.generateRandomUUID()
     try {
       const doc = await this.snapshot()
       if (this.closed) return
@@ -382,9 +441,10 @@ export struct Reader {
         return
       }
       if (this.dirty || !this.doc.id || copy) {
-        const saved = await saveDraft(this.doc, title, doc, copy)
+        const saved = await saveDraft(this.doc, title, doc, copy, copy ? this.copyRequest : this.createRequest)
         if (this.closed) return
         this.doc = saved
+        this.copyRequest = ''
         this.recovered = false
         this.app.refresh++
       }
@@ -416,7 +476,8 @@ export struct Reader {
       }
     } catch (e) {
       this.saveError = message(e as Error)
-      this.changed = e instanceof Conflict
+      this.changed = e instanceof Conflict || copy
+      if (copy && e instanceof Conflict) this.copyRequest = ''
       if (this.changed) clearTimeout(this.saveTimer)
     } finally { this.saving = false }
   }
@@ -482,7 +543,7 @@ export struct Reader {
   }
 
   private showNote(note: Annotation): void {
-    this.tab = 2
+    this.changeView(2)
     this.focused = note.id
     this.picture = ''
     if (note.imageKey) {
@@ -557,85 +618,151 @@ export struct Reader {
     }, 40)
   }
 
+  private saveStatus(): string {
+    if (this.working) return '图片上传中…'
+    if (this.saving) return this.recovered || this.changed ? '正在保存副本…' : '保存中…'
+    if (this.saveError) return '未同步'
+    if (this.recovered) return this.localSaved ? '本机草稿，保存后同步副本' : '本机草稿，正在暂存…'
+    if (this.dirty) return this.localSaved ? '已暂存到本机' : '尚未保存'
+    return this.doc?.id ? '已保存' : '开始写作后自动保存'
+  }
+
   @Builder
   private editorBar() {
-    Column({ space: 6 }) {
-      Row({ space: 5 }) {
-        IconButton({ icon: $r('app.media.ic_chevron_left'), label: '返回', action: () => { this.app.back() } })
-        TextInput({ text: this.title, placeholder: '文档标题' }).fontWeight(FontWeight.Bold)
-          .maxLength(500).fontSize(17).backgroundColor(Color.Transparent).fontColor(INK).padding(0).layoutWeight(1)
-          .enabled(this.ready).onChange((v: string) => { this.title = v; this.mark() })
+    Column() {
+      Row({ space: Ui.small }) {
+        IconButton({ icon: $r('app.media.ic_chevron_left'), label: '返回', iconSize: 23, action: () => { this.app.back() } })
+        Column() {
+          TextInput({ text: this.title, placeholder: '文档标题' }).fontWeight(FontWeight.Medium)
+            .maxLength(500).fontSize(Ui.heading).backgroundColor(Color.Transparent).fontColor(INK)
+            .height(30).padding(0).width('100%').enabled(this.ready).onChange((v: string) => { this.title = v; this.mark() })
+          Text(this.saveStatus()).fontSize(Ui.meta).fontColor(this.saveError ? RED : MUTED)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.saving || this.working) {
-          LoadingProgress().height(28).width(28).color(ACCENT)
+          Stack() { LoadingProgress().height(19).width(19).color(ACCENT) }.width(Ui.touch).height(Ui.touch)
         } else {
-          Pill({ label: this.recovered || this.changed ? '保存副本' : '完成', icon: $r('app.media.ic_check'),
-            selected: true, action: () => this.save(true, this.changed) })
+          Pill({ label: this.recovered || this.changed ? '保存副本' : this.saveError ? '重试' : '完成',
+            icon: $r('app.media.ic_check'), selected: true, action: () => this.save(true, this.changed) })
+            .enabled(this.ready)
         }
-      }.width('100%').padding({ left: 5, right: 12 })
-      if (this.saveError) {
-        Row({ space: 8 }) {
-          Text(this.saveError).fontSize(13).lineHeight(19).fontColor(RED).layoutWeight(1)
-          Pill({ label: this.changed ? '另存副本' : '重试', action: () => this.save(true, this.changed) })
-        }.width('100%').padding({ left: 20, right: 16 })
-      } else if (this.localWarning) {
-        Text(this.localWarning).fontSize(12).fontColor(RED)
-      } else if (this.recovered) {
-        Text(this.saving ? '正在保存副本…' : this.localSaved ? '已暂存到本机，保存副本后同步' : '本机草稿 · 正在暂存…')
-          .fontSize(12).fontColor(MUTED)
-      } else {
-        Text(this.saving ? '保存中…' : this.dirty ? this.localSaved ? '已暂存到本机' : '尚未保存' :
-          this.doc?.id ? '已保存' : '开始写作后自动保存')
-          .fontSize(12).fontColor(MUTED)
+      }.width('100%').padding({ left: 2, right: Ui.inset, top: Ui.small, bottom: 6 })
+      if (this.saveError || this.localWarning) {
+        Text(this.saveError || this.localWarning).fontSize(Ui.label).lineHeight(19).fontColor(RED).width('100%')
+          .padding({ left: Ui.edge, right: Ui.edge, bottom: Ui.gap }).maxLines(3)
       }
-    }.padding({ top: 8, bottom: 8 }).border({ width: { bottom: 0.6 }, color: LINE })
+    }.border({ width: { bottom: Ui.hairline }, color: LINE })
   }
 
   @Builder
   private titleBar() {
-    TopBar({ title: this.title || '未命名文档', sub: this.doc?.topicTitle || '文档',
-      icon: $r('app.media.ic_message_circle'), label: '与文档对话', action: () => this.chat(),
-      rightIcon: $r('app.media.ic_ellipsis'), rightLabel: '文档操作',
-      right: () => { this.actionMenu = !this.actionMenu } })
-    Column({ space: 8 }) {
-      if (this.actionMenu) {
-        Row({ space: 10 }) {
-          if (!this.pdf && this.doc?.kind !== 'weekly_report') {
-            Pill({ label: '编辑', icon: $r('app.media.ic_pencil'), action: () => this.edit() })
-          }
-          Pill({ label: '刷新', icon: $r('app.media.ic_refresh_cw'),
-            action: () => { this.actionMenu = false; this.load() } })
-          Pill({ label: '回收', icon: $r('app.media.ic_trash2'), action: () => {
-            this.app.ask('移至回收站？', '可从「我的」中恢复此文档。', '移至回收站',
-              () => this.act('trash', this.doc!.id))
-          } })
-        }.width('100%').enabled(!this.working)
-        Heading({ title: '归入主题', link: this.doc?.topicId ? '查看主题' : '', action: () => {
-          if (this.doc?.topicId) {
-            this.actionMenu = false
-            this.app.open('topic', this.doc.topicId)
-          }
+    Row() {
+      IconButton({ label: '返回', icon: $r('app.media.ic_chevron_left'), hitSide: Ui.compactTouch,
+        iconSize: 23, action: () => { this.app.back() } })
+      if (this.app.wide) {
+        Text(this.title || this.doc?.topicTitle || '文档').fontSize(Ui.item).fontColor(INK)
+          .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      Column() {
+        Segments({ labels: ['正文', '卡片', '批注', '脑图'], index: this.tab, dense: true,
+          marked: this.doc?.cards.some(c => c.acceptance === 'proposed') ? 1 : -1,
+          change: (index: number) => this.changeView(index) })
+      }.layoutWeight(this.app.wide ? 1.6 : 1)
+      if (!this.pdf && this.doc?.kind !== 'weekly_report') {
+        IconButton({ icon: $r('app.media.ic_pencil'), label: '编辑正文', hitSide: Ui.compactTouch,
+          iconSize: 17, action: () => this.edit() }).enabled(this.ready && !this.webError && !this.working)
+      }
+      IconButton({ icon: $r('app.media.ic_message_circle'), label: '与文档对话',
+        hitSide: Ui.compactTouch, iconSize: 18, color: RED,
+        action: () => { this.actionMenu = false; this.chat() } })
+      IconButton({ icon: $r('app.media.ic_ellipsis'), label: this.actionMenu ? '收起文档操作' : '文档操作与排版',
+        hitSide: Ui.compactTouch, color: this.actionMenu ? RED : BODY,
+        action: () => { this.topicMenu = false; this.actionMenu = !this.actionMenu } })
+    }.width('100%').height(Ui.reader).backgroundColor(PAPER)
+    .border({ width: { bottom: Ui.hairline }, color: LINE }).id('reader-nav')
+    if (this.error || this.doc?.status === 'failed') {
+      Row({ space: Ui.gap }) {
+        Text(this.error || this.doc?.failReason || '消化失败').fontSize(Ui.label).fontColor(RED).maxLines(3).layoutWeight(1)
+        Pill({ label: '重试', action: () => {
+          if (this.error) this.load()
+          else this.app.ask('重新消化文档？', '会再次调用模型，可能产生用量。', '重新消化',
+            () => this.act('retry', this.doc!.id))
         } })
-        TopicStrip({ first: '无主题', selected: this.doc?.topicId || '', change: (id: string) => this.assignTopic(id) })
-          .enabled(!this.working)
-      }
-      Segments({ labels: ['正文', '卡片', '批注', '脑图'], index: this.tab, change: (index: number) => {
-        this.tab = index
-        this.actionMenu = false
-        this.selection = null
-      } })
-      if (this.error || this.doc?.status === 'failed') {
-        Row({ space: 8 }) {
-          Text(this.error || this.doc?.failReason || '消化失败').fontSize(13).fontColor(RED).maxLines(3).layoutWeight(1)
-          Pill({ label: '重试', action: () => {
-            if (this.error) this.load()
-            else this.app.ask('重新消化文档？', '会再次调用模型，可能产生用量。', '重新消化',
-              () => this.act('retry', this.doc!.id))
-          } })
-        }
-      } else if (this.doc?.status === 'pending') {
-        Text('资料处理中，完成后会自动更新。').fontSize(13).fontColor(GOLD)
-      }
-    }.padding({ left: 16, right: 16, bottom: 8 })
+      }.padding({ left: Ui.edge, right: Ui.edge }).width('100%')
+    } else if (this.doc?.status === 'pending') {
+      Text('资料处理中，完成后会自动更新。').fontSize(Ui.meta).fontColor(GOLD).padding(6)
+    }
+  }
+
+  @Builder
+  private option(icon: Resource, label: string, action: () => void, color: ResourceColor = BODY) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: Ui.small }) {
+        Glyph(icon, 17, color)
+        Text(label).fontSize(Ui.meta).fontColor(color).maxLines(1)
+      }.justifyContent(FlexAlign.Center)
+    }.layoutWeight(1).height(52).padding(0).borderRadius(Ui.controlRadius).backgroundColor(Color.Transparent)
+    .accessibilityText(label).onClick(() => action())
+  }
+
+  @Builder
+  private moreActions(doc: DocumentDetail) {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Row().width('100%').height('100%').backgroundColor('#38000000')
+        .accessibilityText('收起文档操作').onClick(() => { this.actionMenu = false })
+      Scroll() {
+        Column({ space: Ui.small }) {
+          Row({ space: Ui.gap }) {
+            Text(this.title || doc.topicTitle || '文档').fontSize(Ui.heading).fontWeight(FontWeight.Medium)
+              .fontColor(INK).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            IconButton({ icon: $r('app.media.ic_x'), label: '关闭', hitSide: Ui.compactTouch,
+              action: () => { this.actionMenu = false } })
+          }.width('100%')
+          if (!this.pdf) {
+            Row({ space: Ui.gap }) {
+              Text('字号').fontSize(Ui.label).fontColor(MUTED)
+              Column() {
+                Segments({ labels: ['小', '标准', '大', '特大'], index: this.readingPreset % 4,
+                  change: (i: number) => this.setReading((this.readingPreset >= 4 ? 4 : 0) + i) })
+              }.layoutWeight(1)
+            }.width('100%').enabled(this.ready)
+            Row({ space: Ui.small }) {
+              Text('宽行距').fontSize(Ui.label).fontColor(BODY)
+              Toggle({ type: ToggleType.Switch, isOn: this.readingPreset >= 4 }).selectedColor(RED)
+                .accessibilityText('宽松行距').onChange((roomy: boolean) => this.setReading(this.readingPreset % 4 + (roomy ? 4 : 0)))
+              Blank()
+              if (hasHeadings(doc)) {
+                Pill({ label: '目录', icon: $r('app.media.ic_list'), action: () => this.jumpStart(true) })
+              }
+              Pill({ label: '回到开头', icon: $r('app.media.ic_arrow_up'), action: () => this.jumpStart(false) })
+            }.width('100%').height(Ui.touch).enabled(this.ready)
+          }
+          Row() {
+            this.option($r('app.media.ic_pen_line'), '写想法', () => {
+              this.actionMenu = false
+              this.compose('annotate', { text: '' })
+            })
+            this.option($r('app.media.ic_tags'), '主题', () => { this.topicMenu = !this.topicMenu }, this.topicMenu ? RED : BODY)
+            this.option($r('app.media.ic_refresh_cw'), '刷新', () => { this.actionMenu = false; this.load() })
+            this.option($r('app.media.ic_trash2'), '移至回收站', () => {
+              this.app.ask('移至回收站？', '可从「我的」中恢复此文档。', '移至回收站', () => this.act('trash', doc.id))
+            }, RED)
+          }.width('100%').border({ width: { top: Ui.hairline }, color: LINE })
+          if (this.topicMenu) {
+            Heading({ title: '归入主题', link: doc.topicId ? '查看主题' : '', action: () => {
+              if (doc.topicId) {
+                this.actionMenu = false
+                this.app.open('topic', doc.topicId)
+              }
+            } })
+            TopicStrip({ first: '无主题', selected: doc.topicId || '', change: (id: string) => this.assignTopic(id) })
+          }
+        }.padding({ left: Ui.edge, right: Ui.edge, top: Ui.gap, bottom: Ui.inset }).width('100%')
+        .backgroundColor(SURFACE).enabled(!this.working)
+      }.width(this.app.wide ? 360 : '100%').constraintSize({ maxHeight: '94%' })
+      .borderRadius({ bottomLeft: Ui.radius, bottomRight: Ui.radius }).clip(true).scrollBar(BarState.Auto)
+    }.width('100%').height('100%').id('reader-options')
   }
 
   @Builder
@@ -648,7 +775,7 @@ export struct Reader {
       Blank()
       Pill({ label: this.marquee ? '取消框选' : '框选摘录', selected: this.marquee, icon: $r('app.media.ic_crop'),
         action: () => { this.marquee = !this.marquee; this.send(pdfMarqueeInjection(this.marquee)) } })
-    }.height(50).padding({ left: 10, right: 14 }).width('100%')
+    }.height(Ui.reader).padding({ left: 2, right: Ui.inset }).width('100%')
   }
 
   @Builder
@@ -662,7 +789,7 @@ export struct Reader {
           Pill({ label: '智能制卡', icon: $r('app.media.ic_sparkles'), action: () => { if (this.selection) this.digest(this.selection) } })
         }
       }.padding({ left: 12, right: 12 })
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(52)
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(Ui.reader)
   }
 
   @Builder
@@ -703,14 +830,6 @@ export struct Reader {
         this.selectionBar()
       } else if (this.pdf) {
         this.pageControls()
-      } else {
-        Row({ space: 10 }) {
-          Pill({ label: '写想法', icon: $r('app.media.ic_pen_line'), action: () => this.compose('annotate', { text: '' }) })
-          Blank()
-          if (this.doc?.kind !== 'weekly_report') {
-            Pill({ label: '编辑', icon: $r('app.media.ic_pencil'), action: () => this.edit() })
-          }
-        }.padding({ left: 16, right: 16 }).height(52).width('100%')
       }
     }.width('100%').height('100%').visibility(this.tab === 0 && !this.form ? Visibility.Visible : Visibility.Hidden)
   }
@@ -807,7 +926,7 @@ export struct Reader {
           action: () => this.compose('annotate', { text: '' }) })
         if (this.notesError || !this.notes.length) {
           Hint({ icon: $r('app.media.ic_quote'), text: '还没有批注', detail: '在正文中选中文字，为它写下第一条批注。',
-            error: this.notesError, retry: () => this.load() })
+            loading: this.loading && !this.notesError, error: this.notesError, retry: () => this.load() })
         }
         ForEach(this.notes, (item: Annotation) => {
           if (item.id === this.focused) { this.noteBox(item) }
@@ -865,6 +984,7 @@ export struct Reader {
               if (item) this.showNote(item)
             } })
           }
+          if (this.actionMenu && !this.editing && !this.form) { this.moreActions(this.doc) }
         }.layoutWeight(1).width('100%')
         if (this.askFor) { this.prompt() }
       }

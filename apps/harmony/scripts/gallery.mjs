@@ -7,7 +7,7 @@ const brand = readFileSync(resolve(import.meta.dirname, '../../../packages/brand
 const titles = {
   today: '今日', docs: '文档', create: '速记与导入', drafts: '本机草稿', review: '复习统计', session: '回想问题', answer: '翻面评分', topics: '主题', topic: '知识地图',
   jobs: '任务队列', chat: '对话', me: '我的', login: '登录', import: '导入', search: '搜索', card: '卡片',
-  reader: '阅读', job: '任务详情', node: '知识节点', topicEdit: '编辑主题', reviewSettings: '复习设置',
+  reader: '阅读', readerMenu: '阅读设置', readerIndex: '文章目录', readerCards: '文档卡片', readerNotes: '批注', filters: '文档筛选', job: '任务详情', node: '知识节点', topicEdit: '编辑主题', reviewSettings: '复习设置',
   memory: '记忆', archive: '回收站', appearance: '外观', models: '模型配置', ocr: '文档解析',
   profile: '个人资料', tokens: '接口令牌',
 };

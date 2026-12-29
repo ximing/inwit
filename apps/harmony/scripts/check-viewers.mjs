@@ -1,7 +1,7 @@
 // Run only against the packaged, local viewers in a disposable Chrome profile.
 // Mimic ArkWeb's postMessage bridge. No login, debug port or external document.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 
+import { article, reading } from '../tests/article.mjs';
 import { sample } from '../tests/sample.mjs';
 
 const tmp = mkdtempSync(resolve(tmpdir(), 'inwit-viewers-'));
@@ -112,6 +113,85 @@ try {
   await cmd('format', { name: 'redo' });
   assert.equal(await run('document.querySelector(".ProseMirror").textContent'), second);
   console.log('New document and repaired card/annotation anchors survive undo, both focus targets OK');
+  await load('doc-engine');
+  const viewport = (width, height, scale = 1) => page('Emulation.setDeviceMetricsOverride', {
+    width, height, deviceScaleFactor: scale, mobile: true,
+  });
+  await cmd('init', { theme: 'light', platform: 'harmony' });
+  await cmd('setContent', { doc: article });
+  await cmd('setEntities', { cards: [{ id: 'c1', anchorText: '熟悉感' }],
+    annotations: [{ id: 'n1', kind: 'text', quote: '把复习分散到几天里' }] });
+  await cmd('setReading', reading);
+  await cmd('setEditable', { editable: false });
+  await until('document.querySelectorAll("#reading-outline button").length===3');
+  if (process.env.INWIT_READER_PREVIEWS) {
+    // DevEco Previewer has no Web component. Supply only its content area from
+    // the packaged engine, at the real ArkUI layout size, in a temporary copy.
+    const shots = JSON.parse(process.env.INWIT_READER_PREVIEWS);
+    for (const shot of shots) {
+      await viewport(shot.width, shot.height, 2);
+      await cmd('setTheme', { theme: shot.theme });
+      if (shot.outline) await cmd('readFrom', { target: 'outline' });
+      await run('document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))');
+      const image = await page('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      writeFileSync(shot.path, Buffer.from(image.data, 'base64'));
+    }
+    await cmd('readFrom', { target: 'start' });
+  }
+  for (const width of [320, 390, 820, 980]) {
+    await viewport(width, 720);
+    const box = await run('({height:document.querySelector(".engine-main").clientHeight,' +
+      'width:document.querySelector(".ProseMirror").clientWidth, outer:document.documentElement.scrollWidth})');
+    assert.equal(box.height, 720);
+    assert.equal(box.outer, width);
+    assert.ok(box.width >= Math.min(width * .89, 640));
+    assert.ok(box.width <= 640);
+    console.log('Article', width, '× 720, text width', box.width, 'scroll height', box.height);
+  }
+  await viewport(390, 720);
+  await cmd('readFrom', { target: 'outline' });
+  assert.ok(await run('!document.querySelector("#reading-outline").hidden'));
+  await run('document.querySelectorAll("#reading-outline button")[1].click()');
+  await until('document.querySelector(".engine-main").scrollTop>100');
+  assert.ok(await run('document.querySelector("#reading-outline").hidden'));
+  await until('parseFloat(document.querySelector(".reading-progress").style.transform.slice(7))>0');
+  await until('events.some(e=>e.type==="readingPosition" && e.payload.fraction>0)');
+  const progress = await run('events.filter(e=>e.type==="readingPosition").at(-1).payload.fraction');
+  assert.ok(progress > 0 && progress <= 1);
+  await cmd('readFrom', { target: 'start' });
+  assert.equal(await run('document.querySelector(".engine-main").scrollTop'), 0);
+  await cmd('readFrom', { target: 'position', fraction: progress });
+  const restored = await run('(()=>{const root=document.querySelector(".engine-main");' +
+    'return root.scrollTop/(root.scrollHeight-root.clientHeight)})()');
+  assert.ok(Math.abs(progress - restored) < 0.01);
+  await cmd('setReading', { ...reading, size: 20, roomy: true, title: '<b>正文标题</b>' });
+  assert.equal(await run('document.querySelector(".reading-header h1").textContent'), '<b>正文标题</b>');
+  assert.equal(await run('getComputedStyle(document.querySelector(".ProseMirror")).lineHeight'), '41px');
+  assert.ok(await run('document.querySelector(".engine-main").scrollTop>100'));
+  await cmd('setTheme', { theme: 'dark' });
+  assert.equal(await run('document.documentElement.dataset.theme'), 'dark');
+  const readingOffset = await run('document.querySelector(".engine-main").scrollTop');
+  await cmd('setEditable', { editable: true });
+  await until('document.querySelector(".reading-header").hidden');
+  await wait(100);
+  assert.ok(Math.abs(await run('document.querySelector(".engine-main").scrollTop') - readingOffset) < 160);
+  await cmd('getDoc', { requestId: 'presentation' });
+  await until('events.some(e=>e.payload?.requestId==="presentation")');
+  const stored = await run('events.find(e=>e.payload?.requestId==="presentation").payload.doc');
+  assert.doesNotMatch(JSON.stringify(stored), /正文标题|认知科学|2026年12月29日/);
+  assert.equal(stored.content.length, article.content.length);
+  await cmd('setEditable', { editable: false });
+  await cmd('readFrom', { target: 'start' });
+  assert.equal(await run('document.querySelector(".engine-main").scrollTop'), 0);
+  await cmd('setContent', { doc: { type: 'doc', content: [article.content[1]] } });
+  await cmd('setReading', { ...reading, title: '为什么要隔一段时间' });
+  assert.ok(await run('document.querySelector(".reading-header h1").hidden'));
+  assert.equal(await run('document.querySelectorAll("#reading-outline button").length'), 1);
+  await cmd('setContent', { doc });
+  await cmd('setReading', reading);
+  assert.ok(await run('document.querySelector(".reading-info button").hidden'));
+  console.log('Article fills viewport, outline jump, reading position, typography, title isolation and dark mode OK');
+  await page('Emulation.clearDeviceMetricsOverride');
   await load('pdf-viewer');
   await run('window.__pdfViewer.open(' + JSON.stringify(sample()) + ')');
   await until('events.some(e=>e.type==="loaded" && e.pageCount===2)');
