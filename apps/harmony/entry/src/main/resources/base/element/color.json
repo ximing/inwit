@@ -1,0 +1,96 @@
+{
+  "color": [
+    {
+      "name": "paper",
+      "value": "#f6f3ec"
+    },
+    {
+      "name": "bg_sunken",
+      "value": "#efeade"
+    },
+    {
+      "name": "surface",
+      "value": "#fffdf8"
+    },
+    {
+      "name": "surface2",
+      "value": "#faf7f0"
+    },
+    {
+      "name": "ink",
+      "value": "#221d16"
+    },
+    {
+      "name": "ink2",
+      "value": "#574e41"
+    },
+    {
+      "name": "ink3",
+      "value": "#8b8172"
+    },
+    {
+      "name": "ink4",
+      "value": "#b3a893"
+    },
+    {
+      "name": "line",
+      "value": "#e6dfd0"
+    },
+    {
+      "name": "line_soft",
+      "value": "#efe9db"
+    },
+    {
+      "name": "accent",
+      "value": "#b3402a"
+    },
+    {
+      "name": "accent_deep",
+      "value": "#96321f"
+    },
+    {
+      "name": "accent_soft",
+      "value": "#f9ece6"
+    },
+    {
+      "name": "accent_line",
+      "value": "#eccfc2"
+    },
+    {
+      "name": "gold",
+      "value": "#a97c2f"
+    },
+    {
+      "name": "gold_soft",
+      "value": "#f8f0dc"
+    },
+    {
+      "name": "gold_line",
+      "value": "#ecd9ac"
+    },
+    {
+      "name": "green",
+      "value": "#3e7d54"
+    },
+    {
+      "name": "green_soft",
+      "value": "#e9f2ea"
+    },
+    {
+      "name": "green_line",
+      "value": "#cbe0cf"
+    },
+    {
+      "name": "hl",
+      "value": "#f5e3a4"
+    },
+    {
+      "name": "prose",
+      "value": "#2b251c"
+    },
+    {
+      "name": "on_accent",
+      "value": "#ffffff"
+    }
+  ]
+}

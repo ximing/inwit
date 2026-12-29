@@ -1,0 +1,26 @@
+{
+  "name": "@inwit/harmony",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "prepare:assets": "node scripts/prepare.mjs",
+    "build:hap": "bash scripts/build.sh debug",
+    "build:release": "bash scripts/build.sh release",
+    "test": "node scripts/test.mjs",
+    "test:viewers": "node scripts/prepare.mjs && node scripts/check-viewers.mjs",
+    "typecheck": "node scripts/contracts.mjs && tsc -p tests/tsconfig.json --noEmit",
+    "lint": "devecocli check lint entry/src/main/ets",
+    "preview": "node scripts/preview.mjs",
+    "gallery": "node scripts/gallery.mjs"
+  },
+  "devDependencies": {
+    "@inwit/dto": "workspace:*",
+    "@resvg/resvg-js": "^2.6.2",
+    "lucide-react": "^1.46.0",
+    "pdfjs-dist": "4.10.38",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "typescript": "^7.0.2"
+  }
+}

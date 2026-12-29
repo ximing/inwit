@@ -7,6 +7,7 @@ Inwit 是一个「扔进去、AI 消化、催你复习」的学习伴侣。pnpm 
 - `apps/server` — Fastify 5、drizzle、PostgreSQL，以及独立的 worker
 - `apps/web` — Vite、React 19、`@rabjs/react`。生产站点同时给桌面壳加载
 - `apps/mobile` — Expo、React Native、`expo-router`
+- `apps/harmony` — HarmonyOS 手机、折叠屏与平板客户端，ArkTS + ArkUI。见 [构建与验收](apps/harmony/README.md)
 - `apps/desktop` — Tauri 2 远程站点壳
 - `packages/dto` — 跨端 Zod 契约
 - `packages/doc-schema` — ProseMirror / Tiptap 文档模型与锚点
@@ -31,6 +32,7 @@ Claude 的同文根指令在 `CLAUDE.md`。改全局规则、命令或子系统�
 - `pnpm --filter @inwit/server worker`：没有它，文档会停在消化中
 - `pnpm typecheck`
 - `pnpm --filter @inwit/server test`、`pnpm --filter @inwit/web test`、`pnpm --filter @inwit/mobile test`、`pnpm --filter @inwit/desktop test`
+- `pnpm --filter @inwit/dto... build` 后可运行 `pnpm --filter @inwit/harmony test` 和 `pnpm --filter @inwit/harmony build:hap`
 - `pnpm --filter @inwit/server migrate:generate`，然后 `pnpm --filter @inwit/server migrate`
 
 ## 局部规则导航

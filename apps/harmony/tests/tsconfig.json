@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmitOnError": true,
+    "rootDir": "../entry/src/main/ets",
+    "outDir": "../build/tests"
+  },
+  "include": ["../entry/src/main/ets/core/*.ts", "../entry/src/main/ets/generated/*.ts"]
+}

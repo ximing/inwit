@@ -163,6 +163,17 @@ pnpm --filter @inwit/desktop dev          # 打开 http://localhost:5190，会�
 
 macOS 点红灯会隐藏窗口，并不退出，从程序坞再打开；「退出 Inwit」才退出。菜单栏不放图标。全局快捷键 ⌘⇧2 / Ctrl+Shift+2 区域截图（macOS 需「屏幕录制」权限）。
 
+### 鸿蒙端
+
+[HarmonyOS 客户端](apps/harmony/README.md)使用 ArkTS 和 ArkUI，支持手机、折叠屏和平板。沿用 Inwit 账号和学习数据，可以导入资料、在正文或 PDF 上做批注、提问、翻卡复习和查看主题图谱。
+
+安装 HarmonyOS Command Line Tools 26 与 JDK 后，在仓库根目录运行以下命令生成未签名 HAP。签名、安装与离线预览见[构建与验收](apps/harmony/README.md)。
+
+```bash
+pnpm --filter @inwit/dto... build
+pnpm --filter @inwit/harmony build:hap
+```
+
 ### 生产与安装包
 
 Android APK 把 `EXPO_PUBLIC_API_BASE_URL`（以及 Expo `extra.apiBaseUrl`）打进客户端。由仓库变量 / workflow 输入 `INWIT_API_URL` 注入，默认 `https://inwit.aimo.plus`。桌面壳不再烘焙 `VITE_TAURI_API_URL`，页面地址是 `tauri.conf.json` 的 `frontendDist`。
@@ -315,6 +326,7 @@ inwit/
 ├── apps/web          Vite + React + @rabjs/react（:5190，/api 代理到 3020）
 ├── apps/desktop      Tauri 2 桌面壳
 ├── apps/mobile       Expo / React Native
+├── apps/harmony      HarmonyOS / ArkUI
 ├── packages/dto      前后端共享 zod schema（API 契约的唯一来源）
 ├── packages/doc-schema / doc-engine / markdown
 ├── packages/brand    App 图标源（改 logo.svg 后 raster-icons）
