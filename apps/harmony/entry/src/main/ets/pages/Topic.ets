@@ -2,7 +2,7 @@ import { preferences } from '@kit.ArkData'
 import { Frame, Space, message } from '../core/Space'
 import { ApiError } from '../core/Client'
 import { capture, isQuestion, statusName } from '../core/Feed'
-import { documents, unique } from '../core/Library'
+import { documentWindow, unique } from '../core/Library'
 import { firstGap, nodeLabel, overview, runningJob, TreeRow, visibleNodes } from '../core/Topics'
 import { fillMapNode, getMapNodeDetail, getTopic, getTopicMap, getTopicMapSummary, organizeTopicMap } from '../generated/api'
 import { CardSummary, DocumentListItem, Job, MapNodeDetail, MapNodeDocument, MapSummary, MapTreeNode, Topic } from '../generated/models'
@@ -38,6 +38,9 @@ export struct TopicPage {
   private store: preferences.Preferences | null = null
   private collapseKey: string = ''
   private cursor: number = 0
+  private retryMore: boolean = false
+  private pageTicket: number = 0
+  @State paging: boolean = false
 
   aboutToAppear(): void {
     this.collapseKey = 'map.' + this.app.user!.id + '.' + this.frame.id
@@ -59,11 +62,13 @@ export struct TopicPage {
   private wake(): void {
     clearTimeout(this.timer)
     if (this.active && this.foreground) this.load()
+    else this.version++
   }
 
   private async load(): Promise<void> {
     clearTimeout(this.timer)
     const version = ++this.version
+    this.paging = false
     const id = this.frame.id
     this.loading = !this.topic
     this.error = ''
@@ -89,7 +94,7 @@ export struct TopicPage {
       if (version === this.version) {
         this.loading = false
         this.refreshing = false
-        if (this.active && this.foreground && (this.job || this.docs.some(item => item.status === 'pending'))) {
+        if (this.active && this.foreground && (this.job || (this.cursor <= 100 && this.docs.some(item => item.status === 'pending')))) {
           this.timer = setTimeout(() => this.load(), 5500)
         }
       }
@@ -97,16 +102,23 @@ export struct TopicPage {
   }
 
   private async page(more: boolean, version: number): Promise<void> {
+    if (more && this.paging) return
     this.docsError = ''
-    if (more) this.busy = true
+    this.retryMore = more
+    this.paging = true
+    const ticket = ++this.pageTicket
     try {
-      const results = await documents(this.frame.id, 0, more ? this.cursor : 0, more ? 25 : Math.min(100, Math.max(this.cursor, 25)))
-      if (version !== this.version) return
+      const results = await documentWindow(this.frame.id, 0, this.cursor, more,
+        () => version === this.version && ticket === this.pageTicket)
+      if (!results || version !== this.version || ticket !== this.pageTicket) return
       this.docs = more ? unique(this.docs, results.items) : results.items
       this.total = results.total
-      this.cursor = (more ? this.cursor : 0) + results.items.length
-    } catch (e) { if (version === this.version) this.docsError = message(e as Error) }
-    finally { if (more) this.busy = false }
+      this.cursor = results.next
+    } catch (e) {
+      if (version === this.version && ticket === this.pageTicket) this.docsError = message(e as Error)
+    } finally {
+      if (version === this.version && ticket === this.pageTicket) this.paging = false
+    }
   }
 
   private async send(): Promise<void> {
@@ -219,7 +231,7 @@ export struct TopicPage {
   @Builder
   private library() {
     if (this.docsError || !this.docs.length) {
-      Hint({ error: this.docsError, retry: () => this.page(false, this.version), text: '主题下还没有文档',
+      Hint({ error: this.docsError, retry: () => this.page(this.retryMore, this.version), text: '主题下还没有文档',
         detail: '点右上角的加号，写下笔记或导入资料。' })
     }
     ForEach(this.docs, (doc: DocumentListItem) => {
@@ -235,8 +247,8 @@ export struct TopicPage {
         DocumentRow({ doc: doc })
       }
     }, (doc: DocumentListItem) => doc.id + doc.updatedAt + doc.status)
-    if (this.cursor < this.total) {
-      Action({ label: '更早的文档', primary: false, busy: this.busy, action: () => this.page(true, this.version) })
+    if (this.cursor < this.total && !this.docsError) {
+      Action({ label: '更早的文档', primary: false, busy: this.paging, action: () => this.page(true, this.version) })
     }
   }
 

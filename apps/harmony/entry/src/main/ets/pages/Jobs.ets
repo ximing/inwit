@@ -76,7 +76,9 @@ export struct Jobs {
         this.refreshing = false
         if (this.active && this.foreground && !this.error &&
           (this.tab === 0 || (this.tab === 1 && this.rows.some(x => x.status === 'running' || x.status === 'pending')))) {
-          this.timer = setTimeout(() => this.load(true), 5000)
+          // Sync delivers new jobs. Keep a slower fallback for servers without it.
+          const idle = this.tab === 0 && !this.queue?.running.length && !this.queue?.pending.length
+          this.timer = setTimeout(() => this.load(true), idle ? 30000 : 5000)
         }
       }
     }

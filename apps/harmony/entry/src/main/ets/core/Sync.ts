@@ -1,4 +1,4 @@
-import { ApiError, request } from './Client.js';
+import { ApiError, invalidateReads, request } from './Client.js';
 import type { SyncChange, SyncPollResponse, SyncScope } from '../generated/models.js';
 import { coalesceChanges, nextPollDelayMs } from '../generated/sync-plan.js';
 
@@ -24,7 +24,7 @@ export function affected(tab: number, kind: string, id: string, reset: boolean, 
       case 0: home = topics || docs || badge || has('job') || has('report') || has('suggest') || has('resurface'); break;
       case 1: home = topics || docs; break;
       case 2: home = topics || badge || has('report'); break;
-      case 3: home = topics || has('map') || has('suggest') || badge; break;
+      case 3: home = topics || docs || has('map') || has('suggest') || badge; break;
       case 4: home = has('job'); break;
     }
   } else {
@@ -102,6 +102,9 @@ export class Sync {
     this.cursor = cursor;
     this.failures = failures;
     this.timer = setTimeout(() => { void this.poll(version); }, nextPollDelayMs(this.failures));
-    if (reset || changes.length) this.update(reset, reset ? [] : coalesceChanges(changes));
+    if (reset || changes.length) {
+      invalidateReads();
+      this.update(reset, reset ? [] : coalesceChanges(changes));
+    }
   }
 }

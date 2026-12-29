@@ -1,3 +1,4 @@
+import { sessionFence } from './Client.js';
 import * as api from '../generated/api.js';
 import type { Job, MapSummary, MapTreeNode, Topic, ReviewTopicStat } from '../generated/models.js';
 
@@ -8,8 +9,9 @@ export interface TopicRow {
 }
 
 export function topicRows(topics: Topic[], stats: ReviewTopicStat[]): TopicRow[] {
+  const byId = new Map(stats.map(stat => [stat.topicId, stat]));
   return topics.map(topic => {
-    const stat = stats.find(s => s.topicId === topic.id);
+    const stat = byId.get(topic.id);
     const history = stat ? '近 7 天复习 ' + stat.reviews7d + ' 次' +
       (stat.retention7d !== null ? '  ·  想起率 ' + stat.retention7d + '%' : '') : '';
     return { topic, mastery: -1, detail: history };
@@ -22,6 +24,59 @@ export async function enrichment(row: TopicRow): Promise<TopicRow> {
   const detail = [page ? page.total + ' 篇文档' : '', stats ? stats.cardCount + ' 张卡片' : '', row.detail]
     .filter(Boolean).join('  ·  ');
   return { ...row, detail, mastery: stats ? Math.round(stats.masteryPct) : -1 };
+}
+
+// Only keep work for the current viewport and one following row. Scrolling
+// jumps replace queued work while the three in-flight rows finish. A refresh
+// gets a new instance so the same row can retry failed optional requests.
+export class TopicViewport {
+  private readonly started = new Set<number>();
+  private readonly check = sessionFence();
+  private queue: number[] = [];
+  private running = 0;
+  private closed = false;
+
+  constructor(private readonly rows: TopicRow[],
+    private readonly update: (index: number, row: TopicRow) => void) {}
+
+  show(first: number, last: number): void {
+    if (this.closed || first < 0 || last < first) return;
+    this.queue = [];
+    const end = Math.min(last + 2, this.rows.length);
+    for (let i = first; i < end; i++) {
+      if (!this.started.has(i)) this.queue.push(i);
+    }
+    this.pump();
+  }
+
+  dispose(): void {
+    this.closed = true;
+    this.queue = [];
+  }
+
+  private pump(): void {
+    while (!this.closed && this.running < 3 && this.queue.length) {
+      const index = this.queue.shift()!;
+      this.started.add(index);
+      this.running++;
+      void this.run(index);
+    }
+  }
+
+  private async run(index: number): Promise<void> {
+    try {
+      this.check();
+      const result = await enrichment(this.rows[index]);
+      this.check();
+      if (!this.closed) this.update(index, result);
+    } catch {
+      // The session ended before the last row finished. Do not start more requests.
+      this.dispose();
+    } finally {
+      this.running--;
+      this.pump();
+    }
+  }
 }
 
 export interface TreeRow {

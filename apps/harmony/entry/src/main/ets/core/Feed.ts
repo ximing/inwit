@@ -14,20 +14,42 @@ export interface HomeData {
   resurface: AnnotationResurface | null;
 }
 
-// Optional sections can fail independently without discarding a new note.
-export async function loadHome(): Promise<HomeData> {
-  const [docs, today, stats, jobs, report, suggestions, resurface] = await Promise.all([
-    api.listDocuments({ limit: 4, offset: 0 }),
-    api.getReviewToday().catch(() => null),
-    api.getReviewStats().catch(() => null),
-    api.listJobs({ limit: 5 }).catch(() => null),
-    api.getLatestWeeklyReport().catch(() => null),
-    api.listTopicSuggestions().catch(() => null),
-    api.getAnnotationResurface().catch(() => null),
-  ]);
-  return { items: docs.items, total: docs.total, jobs: jobs?.items ?? [], today, stats,
-    suggestion: suggestions?.[0] ?? null, report: report?.report ?? null,
-    resurface: resurface?.resurface?.status === 'pending' ? resurface.resurface : null };
+export function homeBusy(home: HomeData): boolean {
+  return home.items.some(item => item.status === 'pending') ||
+    home.jobs.some(job => job.status === 'pending' || job.status === 'running');
+}
+
+// Publish immutable snapshots as each request returns so a slow suggestion or
+// report never hides recent documents. Keep previous optional data on failure.
+// While a document is processing only its list and the job list need polling.
+export async function loadHome(previous: HomeData | null = null, activityOnly = false,
+  publish: (home: HomeData, docsReady: boolean, reviewChanged: boolean) => void = () => {}): Promise<HomeData> {
+  let home: HomeData = previous ?? { items: [], total: 0, jobs: [], today: null, stats: null,
+    report: null, suggestion: null, resurface: null };
+  let docsReady = false;
+  const update = (patch: Partial<HomeData>) => {
+    home = { ...home, ...patch };
+    publish(home, docsReady, patch.today !== undefined);
+  };
+  const tasks = [
+    api.listDocuments({ limit: 4, offset: 0 }).then(docs => {
+      docsReady = true;
+      update({ items: docs.items, total: docs.total });
+    }),
+    api.listJobs({ limit: 5 }).then(page => update({ jobs: page.items }), () => {}),
+  ];
+  if (!activityOnly || !previous) {
+    tasks.push(
+      api.getReviewToday().then(today => update({ today }), () => {}),
+      api.getReviewStats().then(stats => update({ stats }), () => {}),
+      api.getLatestWeeklyReport().then(value => update({ report: value.report ?? null }), () => {}),
+      api.listTopicSuggestions().then(suggestions => update({ suggestion: suggestions[0] ?? null }), () => {}),
+      api.getAnnotationResurface().then(value =>
+        update({ resurface: value.resurface?.status === 'pending' ? value.resurface : null }), () => {}),
+    );
+  }
+  await Promise.all(tasks);
+  return home;
 }
 
 export function isQuestion(value: string, mode: number): boolean {

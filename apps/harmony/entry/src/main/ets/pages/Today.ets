@@ -1,7 +1,7 @@
 import { acceptAnnotationResurface, dismissAnnotationResurface, acceptTopicSuggestion, dismissTopicSuggestion } from '../generated/api'
 import { DocumentListItem, Job } from '../generated/models'
 import { Space, message } from '../core/Space'
-import { capture, HomeData, isQuestion, jobName, loadHome, statusName, todayText } from '../core/Feed'
+import { capture, HomeData, homeBusy, isQuestion, jobName, loadHome, statusName, todayText } from '../core/Feed'
 import { ACCENT, BODY, DocumentRow, Glyph, GOLD, GREEN, Heading, Hint, IconButton, INK, LINE,
   LineItem, MUTED, Pill, RED, SUBTLE, SURFACE, TopicStrip, WASH } from '../ui/Elements'
 
@@ -39,18 +39,30 @@ export struct Today {
     }
   }
 
-  private async reload(): Promise<void> {
+  private async reload(activityOnly: boolean = false): Promise<void> {
     this.stop()
+    if (!this.active || !this.awake) return
     const ticket = this.serial
     const account = this.app.user?.id
     try {
-      const home = await loadHome()
+      const home = await loadHome(this.data, activityOnly, (snapshot: HomeData, docsReady: boolean, reviewChanged: boolean) => {
+        if (ticket !== this.serial || account !== this.app.user?.id) return
+        this.data = snapshot
+        if (docsReady) {
+          this.error = ''
+          this.loading = false
+          this.refreshing = false
+        }
+        if (reviewChanged && snapshot.today) {
+          this.app.due = Math.max(0, snapshot.today.total - snapshot.today.reviewedToday)
+        }
+      })
       if (ticket !== this.serial || account !== this.app.user?.id) return
-      this.data = home
-      this.error = ''
-      if (home.today) this.app.due = Math.max(0, home.today.total - home.today.reviewedToday)
-      if (home.items.some(d => d.status === 'pending') || home.jobs.some(j => j.status === 'running' || j.status === 'pending')) {
-        this.timer = setTimeout(() => { this.reload() }, 5000)
+      if (homeBusy(home)) {
+        this.timer = setTimeout(() => { this.reload(true) }, 5000)
+      } else if (activityOnly) {
+        // Refresh review counts and generated content once the queue drains.
+        this.reload()
       }
     } catch (e) {
       if (ticket === this.serial) this.error = message(e as Error)

@@ -39,9 +39,25 @@ let transport: Transport;
 let current = '';
 let handoff = '';
 let generation = 0;
+const pendingReads = new Map<string, Promise<Reply>>();
+
+// The badge, visible page and foreground hooks frequently request the same
+// list at once. Keep only the in-flight bytes, never auth or editing requests.
+// Each caller parses its own copy. Mutations and sync events break sharing.
+export function invalidateReads(): void {
+  pendingReads.clear();
+}
+
+function shareable(path: string): boolean {
+  const endpoint = path.split('?')[0];
+  return endpoint === '/api/review/today' || endpoint === '/api/review/stats' ||
+    endpoint === '/api/review/stats/topics' || endpoint === '/api/topics' ||
+    endpoint === '/api/documents' || endpoint === '/api/jobs' || endpoint === '/api/jobs/queue';
+}
 let unauthorized: () => void = () => {};
 
 export function installTransport(send: Transport, expired: () => void): void {
+  invalidateReads();
   transport = send;
   unauthorized = expired;
 }
@@ -55,6 +71,7 @@ export function sessionFence(): () => void {
 
 export function setSession(token: string): void {
   generation++;
+  invalidateReads();
   current = token;
   handoff = '';
 }
@@ -88,7 +105,18 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   const method = options.method ?? 'GET';
   const cookie = !anonymous && signInEndpoint(path, method) ? handoff : '';
   if (!anonymous && !token && !cookie) throw new Error('请重新登录');
-  const response = await transport(path, method, options.body, token, cookie);
+  const write = method !== 'GET';
+  const join = !write && !!token && options.body === undefined && shareable(path);
+  if (write) invalidateReads();
+  const pending = (join ? pendingReads.get(path) : undefined) ?? transport(path, method, options.body, token, cookie);
+  if (join) pendingReads.set(path, pending);
+  let response: Reply;
+  try {
+    response = await pending;
+  } finally {
+    if (join && pendingReads.get(path) === pending) pendingReads.delete(path);
+    if (write && generation === version) invalidateReads();
+  }
   if (generation !== version) throw new Error('已切换账号');
   let data;
   if (response.body) {

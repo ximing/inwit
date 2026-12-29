@@ -1,5 +1,5 @@
 import { Frame, Space, message } from '../core/Space'
-import { documents, resultCount, search, unique } from '../core/Library'
+import { documentWindow, resultCount, search, unique } from '../core/Library'
 import { saveInfo } from '../core/Writer'
 import { deleteDocument, retryDocument } from '../generated/api'
 import { DocumentListItem, SearchAnnotation, SearchCard, SearchResult } from '../generated/models'
@@ -25,6 +25,7 @@ export struct Documents {
   @State move: string = ''
   @State working: boolean = false
   private cursor: number = 0
+  private retryMore: boolean = false
   private ticket: number = 0
   private timer: number = 0
   private list: Scroller = new Scroller()
@@ -34,7 +35,8 @@ export struct Documents {
 
   private wake(): void {
     clearTimeout(this.timer)
-    if (this.active && this.foreground && this.cursor <= 100) this.load(false, true)
+    if (this.active && this.foreground) this.load(false, true)
+    else this.ticket++
   }
 
   private async load(more: boolean = false, keep: boolean = false): Promise<void> {
@@ -42,6 +44,7 @@ export struct Documents {
     clearTimeout(this.timer)
     const version = ++this.ticket
     this.error = ''
+    this.retryMore = more
     this.busy = true
     if (!keep && !more) {
       this.docs = []
@@ -49,12 +52,11 @@ export struct Documents {
       this.list.scrollTo({ xOffset: 0, yOffset: 0 })
     }
     try {
-      const page = await documents(this.topic, this.filter, more ? this.cursor : 0,
-        keep && !more ? Math.min(100, Math.max(25, this.cursor)) : 25)
-      if (this.ticket !== version) return
+      const page = await documentWindow(this.topic, this.filter, this.cursor, more, () => version === this.ticket)
+      if (!page || this.ticket !== version) return
       this.docs = more ? unique(this.docs, page.items) : page.items
-      this.cursor = (more ? this.cursor : 0) + page.items.length
-      this.total = page.items.length === 0 ? this.cursor : page.total
+      this.cursor = page.next
+      this.total = page.total
     } catch (e) {
       if (version === this.ticket) this.error = message(e as Error)
     } finally {
@@ -119,7 +121,8 @@ export struct Documents {
       Action({ label: '保存修改', busy: this.working, action: () => this.apply('save', doc) })
       if (doc.status === 'failed') {
         LineItem({ title: '重新消化', detail: doc.failReason || '', icon: $r('app.media.ic_rotate_cw'),
-          action: () => this.apply('retry', doc) })
+          action: () => this.app.ask('重新消化文档？', '会再次调用模型处理《' + docTitle(doc) + '》，可能产生用量。', '重新消化',
+            () => { this.apply('retry', doc) }) })
       }
       LineItem({ title: '移至回收站', icon: $r('app.media.ic_trash2'), action: () => {
         this.app.ask('移至回收站？', '可在「我的」中恢复《' + docTitle(doc) + '》。', '移至回收站',
@@ -187,14 +190,14 @@ export struct Documents {
             if (this.busy || this.error || !this.docs.length) {
               Hint({ text: this.topic || this.filter ? '没有符合条件的文档' : '还没有文档',
                 detail: '点击右上角的加号，开始写作或导入文件。', loading: this.busy && !this.pulling,
-                error: this.error, retry: () => this.load(false, true) })
+                error: this.error, retry: () => this.load(this.retryMore, true) })
             } else if (this.cursor < this.total) {
               Action({ label: '加载更多', primary: false, action: () => this.load(true) })
             }
           }
         }.width('100%').height('100%').padding({ left: 20, right: 20, bottom: 16 })
         .scrollBar(BarState.Off)
-      }.layoutWeight(1).onRefreshing(() => { this.app.sync(); this.load() })
+      }.layoutWeight(1).onRefreshing(() => { this.app.sync(); this.load(false, true) })
     }.width('100%').height('100%')
   }
 }

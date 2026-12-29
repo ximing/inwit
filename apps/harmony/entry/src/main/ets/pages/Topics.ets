@@ -3,7 +3,7 @@ import { acceptTopicSuggestion, archiveTopic, createTopic, deleteTopic, dismissT
   getReviewTopicStats, getTopic, listTopicSuggestions, listTopics, restoreTopic,
   scanTopicSuggestions, updateTopic } from '../generated/api'
 import { Topic, TopicSuggestion } from '../generated/models'
-import { enrichment, TopicRow, topicRows } from '../core/Topics'
+import { TopicRow, topicRows, TopicViewport } from '../core/Topics'
 import { ACCENT, Action, BODY, Field, Glyph, Heading, Hint, INK, LineItem, MUTED, Pill, RED, Segments, SUBTLE,
   SURFACE, TopBar, WASH } from '../ui/Elements'
 
@@ -12,6 +12,7 @@ export struct Topics {
   @Consume app: Space
   @Prop @Watch('wake') active: boolean
   @Prop @Watch('wake') revision: number
+  @StorageLink('foreground') @Watch('wake') foreground: boolean = true
   @State current: number = 0
   @State rows: TopicRow[] = []
   @State suggestions: TopicSuggestion[] = []
@@ -20,36 +21,45 @@ export struct Topics {
   @State busy: boolean = false
   @State error: string = ''
   private version: number = 0
+  private viewport: TopicViewport | null = null
+  private first: number = 0
+  private last: number = -1
 
   aboutToAppear(): void { this.wake() }
-  aboutToDisappear(): void { this.version++ }
+  aboutToDisappear(): void { this.stop() }
+
+  private stop(): void {
+    this.version++
+    this.viewport?.dispose()
+    this.viewport = null
+  }
 
   private wake(): void {
-    this.version++
-    if (this.active) this.load()
+    if (this.active && this.foreground) this.load()
+    else this.stop()
   }
 
   private async load(): Promise<void> {
-    const ticket = ++this.version
-    this.loading = true
+    this.stop()
+    if (!this.active || !this.foreground) return
+    const ticket = this.version
+    this.loading = this.current === 1 ? !this.suggestions.length : !this.rows.length
     this.error = ''
     try {
       if (this.current === 1) {
         const items = await listTopicSuggestions()
         if (ticket === this.version) this.suggestions = items.filter(item => item.status === 'pending')
       } else {
-        const topics = await listTopics(this.current === 2 ? 'archived' : 'active')
+        const results = await Promise.all([
+          listTopics(this.current === 2 ? 'archived' : 'active'),
+          getReviewTopicStats().catch(() => [])
+        ])
         if (ticket !== this.version) return
-        const stats = await getReviewTopicStats().catch(() => [])
-        if (ticket !== this.version) return
-        this.rows = topicRows(topics, stats)
-        this.loading = false
-        this.refreshing = false
-        for (let i = 0; i < this.rows.length; i += 3) {
-          const batch = await Promise.all(this.rows.slice(i, i + 3).map(item => enrichment(item)))
-          if (ticket !== this.version) return
-          this.rows = this.rows.slice(0, i).concat(batch, this.rows.slice(i + batch.length))
-        }
+        this.rows = topicRows(results[0], results[1])
+        this.viewport = new TopicViewport(this.rows, (index: number, item: TopicRow) => {
+          if (ticket === this.version) this.rows[index] = item
+        })
+        this.viewport.show(this.first, Math.max(0, this.last))
       }
     } catch (e) {
       if (ticket === this.version) this.error = message(e as Error)
@@ -118,31 +128,42 @@ export struct Topics {
       Column() {
         Segments({ labels: ['学习中', '主题建议', '已归档'], index: this.current, change: (i: number) => {
           this.current = i
+          this.first = 0
+          this.last = -1
           this.rows = []
           this.load()
         } })
       }.padding({ left: 18, right: 18, bottom: 8 })
       Refresh({ refreshing: $$this.refreshing }) {
-        Scroll() {
-          Column({ space: 12 }) {
-            if (this.current === 1) {
+        List({ space: 12 }) {
+          if (this.current === 1) {
+            ListItem() {
               Action({ label: '从文档中发现新主题', icon: $r('app.media.ic_sparkles'), primary: false,
                 busy: this.busy, action: () => this.suggest('scan') })
-              ForEach(this.suggestions, (item: TopicSuggestion) => {
-                this.suggestion(item)
-              }, (item: TopicSuggestion) => item.key)
-            } else {
-              ForEach(this.rows, (item: TopicRow) => {
-                this.row(item)
-              }, (item: TopicRow) => item.topic.id + item.topic.updatedAt + item.detail + item.mastery)
             }
-            if (this.error || this.loading || !(this.current === 1 ? this.suggestions.length : this.rows.length)) {
+            ForEach(this.suggestions, (item: TopicSuggestion) => {
+              ListItem() { this.suggestion(item) }
+            }, (item: TopicSuggestion) => item.key)
+          } else {
+            ForEach(this.rows, (item: TopicRow) => {
+              ListItem() { this.row(item) }
+            }, (item: TopicRow) => item.topic.id + item.topic.updatedAt + item.detail + item.mastery)
+          }
+          if (this.error || this.loading || !(this.current === 1 ? this.suggestions.length : this.rows.length)) {
+            ListItem() {
               Hint({ text: this.current === 1 ? '暂时没有主题建议' : this.current === 2 ? '还没有归档主题' : '从一个想学的问题开始',
                 detail: this.current === 0 ? '新建主题，把相关文档和卡片放在一起。' : '', icon: $r('app.media.ic_tags'),
                 loading: this.loading, error: this.error, retry: () => this.load() })
             }
-          }.width('100%').padding(18).constraintSize({ maxWidth: 840 })
-        }.height('100%').width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+          }
+        }.width('100%').height('100%').padding(18).constraintSize({ maxWidth: 840 }).scrollBar(BarState.Off)
+        .onScrollIndex((first: number, last: number) => {
+          if (this.current !== 1 && this.rows.length) {
+            this.first = first
+            this.last = last
+            this.viewport?.show(first, last)
+          }
+        })
       }.layoutWeight(1).onRefreshing(() => this.load())
     }.width('100%').height('100%')
   }
