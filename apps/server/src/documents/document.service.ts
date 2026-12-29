@@ -63,6 +63,7 @@ import {
   ifNoneMatchSatisfied,
   type DocumentDetailStamp,
 } from './document-etag-logic.js';
+import { createOnce } from './document-create.js';
 import { insertUserDocument, saveUserDocument } from './document-write.js';
 import { retryJobKindForDocument } from './extract-logic.js';
 import { excerptKeyFor, validateExcerptUpload } from './excerpt-logic.js';
@@ -129,18 +130,18 @@ export async function createDocument(
   userId: string,
   input: Omit<CreateDocumentInput, 'source'> & { source?: DocumentSource | undefined },
 ): Promise<Document> {
-  await assertWritableTopic(userId, input.topicId);
-  return toPublicDocument(await insertUserDocument(userId, input));
+  return toPublicDocument(await insertUserDocument(userId, input, () => assertWritableTopic(userId, input.topicId)));
 }
 
 export async function createChat(userId: string, input: CreateChatInput): Promise<Document> {
-  await assertWritableTopic(userId, input.topicId);
-  await resolveModelFor(userId);
-
-  const document = await getDb().transaction(async (tx) => {
+  const { document, replay } = await createOnce(userId, 'document_chat', input, async () => {
+    await assertWritableTopic(userId, input.topicId);
+    await resolveModelFor(userId);
+  }, async (tx, id) => {
     const [row] = await tx
       .insert(documents)
       .values({
+        id,
         userId,
         topicId: input.topicId ?? null,
         title: null,
@@ -158,7 +159,7 @@ export async function createChat(userId: string, input: CreateChatInput): Promis
     });
     return row;
   });
-  await tryIndexDocument(document);
+  if (!replay) await tryIndexDocument(document);
   return toPublicDocument(document);
 }
 
@@ -302,9 +303,8 @@ export async function updateDocument(
   id: string,
   input: UpdateDocumentInput,
 ): Promise<Document> {
-  const existing = await getOwnedDocument(userId, id);
   if (input.topicId) await assertWritableTopic(userId, input.topicId);
-  return toPublicDocument(await saveUserDocument(userId, id, existing, input));
+  return toPublicDocument(await saveUserDocument(userId, id, input));
 }
 
 function stampText(value: unknown): string | null {

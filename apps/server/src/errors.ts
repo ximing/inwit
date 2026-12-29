@@ -34,6 +34,8 @@ export const ERROR_MESSAGES = {
   LLM_AUTH_FAILED: '模型身份验证失败，请检查密钥',
   LLM_REQUEST_INVALID: '模型配置或请求参数无效',
   DOCUMENT_NOT_FOUND: '文档不存在',
+  DOCUMENT_VERSION_CONFLICT: '文档已被修改，请重新加载或保存副本',
+  DOCUMENT_REQUEST_CONFLICT: '该请求已保存过其他内容，请查看文档列表或另存副本',
   ANNOTATION_NOT_FOUND: '批注不存在',
   CARD_LINK_NOT_FOUND: '卡片关联不存在',
   CARD_LINK_SELF: '不能关联自己',

@@ -12,11 +12,13 @@ import { recalculateMapNodeStatus } from '../maps/map.service.js';
 import { tryIndexOwnedDocument } from '../retrieval/document-index.js';
 import { tryIndexCard, tryIndexDocument } from '../retrieval/pipeline.js';
 import { isBlankDocumentContent, planDigestOnSave, type DigestPlan } from './document-logic.js';
+import { createOnce } from './document-create.js';
 import { planDocumentInsert, planDocumentSave } from './document-write-logic.js';
 
 export async function insertUserDocument(
   userId: string,
   input: Omit<CreateDocumentInput, 'source'> & { source?: DocumentSource | undefined },
+  checkTopic: () => Promise<void>,
 ): Promise<DocumentRow> {
   const source = input.source ?? 'paste';
   const plan = planDocumentInsert({
@@ -25,12 +27,14 @@ export async function insertUserDocument(
     source,
     idleDelayMs: config.DIGEST_IDLE_DELAY_MS,
   });
-  if (plan.resolveModel) await resolveModelFor(userId);
-
-  const document = await getDb().transaction(async (tx) => {
+  const { document, replay } = await createOnce(userId, 'document_create', input, async () => {
+    await checkTopic();
+    if (plan.resolveModel) await resolveModelFor(userId);
+  }, async (tx, id) => {
     const [row] = await tx
       .insert(documents)
       .values({
+        id,
         userId,
         topicId: input.topicId ?? null,
         title: input.title ?? null,
@@ -50,30 +54,34 @@ export async function insertUserDocument(
     }
     return row;
   });
-  if (plan.indexAfterInsert) await tryIndexDocument(document);
+  if (!replay && plan.indexAfterInsert) await tryIndexDocument(document);
   return document;
 }
 
 export async function saveUserDocument(
   userId: string,
   id: string,
-  existing: DocumentRow,
   input: UpdateDocumentInput,
 ): Promise<DocumentRow> {
   const policy = planDocumentSave('save_user');
-  const contentJson = input.contentJson !== undefined ? input.contentJson : existing.contentJson;
-  const title = input.title !== undefined ? input.title : existing.title;
-  const topicChanged = input.topicId !== undefined && input.topicId !== existing.topicId;
-  const contentChanged =
-    input.contentJson !== undefined &&
-    JSON.stringify(input.contentJson) !== JSON.stringify(existing.contentJson);
-  // Digest planning only matters while a first digest can still be scheduled:
-  // blank content gaining text, or an editor draft with a pending digest job.
-  const needsDigestPlan =
-    input.contentJson !== undefined &&
-    (isBlankDocumentContent(existing.contentJson) || existing.source === 'editor');
+  const result = await getDb().transaction(async (tx) => {
+    // Lock before evaluating the client's version or planning any side effects.
+    const [existing] = await tx
+      .select()
+      .from(documents)
+      .where(and(eq(documents.id, id), eq(documents.userId, userId), isNull(documents.deletedAt)))
+      .for('update')
+      .limit(1);
+    if (!existing) throw AppError.of(404, 'DOCUMENT_NOT_FOUND');
+    if (input.expectedUpdatedAt !== undefined && existing.updatedAt.toISOString() !== input.expectedUpdatedAt) {
+      throw AppError.of(409, 'DOCUMENT_VERSION_CONFLICT');
+    }
+    const topicChanged = input.topicId !== undefined && input.topicId !== existing.topicId;
+    const contentChanged = input.contentJson !== undefined &&
+      JSON.stringify(input.contentJson) !== JSON.stringify(existing.contentJson);
+    const needsDigestPlan = input.contentJson !== undefined &&
+      (isBlankDocumentContent(existing.contentJson) || existing.source === 'editor');
 
-  const { row, digestPlanned, movedCards } = await getDb().transaction(async (tx) => {
     let plan: DigestPlan = { kind: 'none' };
     let pendingDigestId: string | null = null;
     if (policy.digest === 'plan_on_save' && needsDigestPlan) {
@@ -105,14 +113,18 @@ export async function saveUserDocument(
       });
     }
 
-    if (plan.kind === 'enqueue') await resolveModelFor(userId);
+    // Keep the ownership check, digest plan and model lookup on the same
+    // connection. Contending writers must not need a second pool slot.
+    if (plan.kind === 'enqueue') await resolveModelFor(userId, undefined, tx);
 
-    const now = new Date();
+    // Public timestamps are millisecond ISO strings. Advance even for two
+    // writes in one millisecond or for a database clock ahead of the app.
+    const now = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1));
     const [updated] = await tx
       .update(documents)
       .set({
-        title,
-        contentJson,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.contentJson !== undefined ? { contentJson: input.contentJson } : {}),
         updatedAt: now,
         ...(input.topicId !== undefined ? { topicId: input.topicId } : {}),
         ...(topicChanged ? { mapNodeId: null } : {}),
@@ -157,9 +169,10 @@ export async function saveUserDocument(
         await recalculateMapNodeStatus(nodeId, tx);
       }
     }
-    return { row: updated, digestPlanned: plan.kind !== 'none', movedCards };
+    return { row: updated, digestPlanned: plan.kind !== 'none', movedCards, topicChanged, contentChanged,
+      titleChanged: input.title !== undefined && input.title !== existing.title };
   });
-  const titleChanged = input.title !== undefined && title !== existing.title;
+  const { row, digestPlanned, movedCards, topicChanged, titleChanged, contentChanged } = result;
   // While a digest is pending it re-indexes on completion; embedding every
   // intermediate save would burn tokens on drafts.
   if (topicChanged) {

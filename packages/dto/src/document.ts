@@ -136,6 +136,8 @@ export const documentSchema = z.object({
 export type Document = z.infer<typeof documentSchema>;
 
 export const createDocumentInputSchema = z.object({
+  /** Reuse across retries of one creation, scoped to the signed-in account. */
+  requestId: z.string().uuid().optional(),
   title: z.string().trim().min(1).max(500).optional(),
   contentJson: pmDocSchema,
   topicId: z.string().uuid().optional(),
@@ -183,6 +185,8 @@ export type OpenDocument = z.infer<typeof openDocumentSchema>;
 
 export const updateDocumentInputSchema = z
   .object({
+    /** ISO timestamp from the version checked before applying this patch. */
+    expectedUpdatedAt: z.string().datetime({ precision: 3 }).optional(),
     title: z.string().trim().min(1).max(500).nullable().optional(),
     contentJson: pmDocSchema.optional(),
     topicId: z.string().uuid().nullable().optional(),
@@ -197,6 +201,7 @@ export const updateDocumentInputSchema = z
 export type UpdateDocumentInput = z.infer<typeof updateDocumentInputSchema>;
 
 export const createChatInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
   question: z.string().trim().min(1).max(100_000),
   topicId: z.string().uuid().optional(),
 });

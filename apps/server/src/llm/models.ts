@@ -5,7 +5,7 @@ import { anthropicMessages } from '@soiljs/models/anthropic';
 import { openaiCompatibleChat } from '@soiljs/models/openai-compatible';
 import { and, eq } from 'drizzle-orm';
 import { config } from '../config.js';
-import { getDb } from '../db/index.js';
+import { getDb, type Database } from '../db/index.js';
 import { llmConfigs, type LlmConfigRow } from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { REQUEST_ENDPOINT_CODES, assertPublicHttpUrl } from '../net/public-url.js';
@@ -160,9 +160,13 @@ export async function systemDashscopeModel(): Promise<ResolvedModel> {
  * An explicit id that is missing does not fall back to another model.
  * No usable default throws LLM_NOT_CONFIGURED and does not use the system key.
  */
-export async function resolveModelFor(userId: string, configId?: string | null): Promise<ResolvedModel> {
+export async function resolveModelFor(
+  userId: string,
+  configId?: string | null,
+  db: Pick<Database, 'select'> = getDb(),
+): Promise<ResolvedModel> {
   if (configId) {
-    const [chosen] = await getDb()
+    const [chosen] = await db
       .select()
       .from(llmConfigs)
       .where(and(eq(llmConfigs.id, configId), eq(llmConfigs.userId, userId), eq(llmConfigs.purpose, 'chat')))
@@ -172,7 +176,7 @@ export async function resolveModelFor(userId: string, configId?: string | null):
     if (!chosenKey) throw new LlmConfigUnavailableError('模型密钥无法使用');
     return resolvedFromRow(chosen, chosenKey);
   }
-  const [row] = await getDb()
+  const [row] = await db
     .select()
     .from(llmConfigs)
     .where(and(eq(llmConfigs.userId, userId), eq(llmConfigs.purpose, 'chat'), eq(llmConfigs.isDefault, true)))
