@@ -29,9 +29,17 @@ const tabs = ['today', 'docs', 'review', 'topics', 'jobs', 'me'];
 const index = join(ets, 'pages/Index.ets');
 const initial = page === 'login' ? '' : tabs.includes(page)
   ? 'this.app.switchTab(' + tabs.indexOf(page) + ')'
+  : page === 'answer' ? "this.app.open('session')"
   : page === 'chat' ? "this.app.open('chat', '', 'history:chat-1')" : "this.app.open('" + page + "', 'doc-1')";
 writeFileSync(index, readFileSync(index, 'utf8').replace('this.app.enter(await restoreAccount())',
   'this.app.enter(await restoreAccount())\n      ' + initial));
+if (page === 'answer') {
+  const session = join(ets, 'pages/Session.ets');
+  const source = readFileSync(session, 'utf8');
+  const initialState = 'this.state = applyToday(today)';
+  if (!source.includes(initialState)) throw new Error('Check review preview entry point');
+  writeFileSync(session, source.replace(initialState, 'this.state = applyFlip(applyToday(today))'));
+}
 const ability = join(ets, 'entryability/EntryAbility.ets');
 const theme = process.env.DARK ? 'dark' : 'light';
 writeFileSync(ability, readFileSync(ability, 'utf8').replace(

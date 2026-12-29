@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 const dir = resolve(import.meta.dirname, '../build/previews');
 const brand = readFileSync(resolve(import.meta.dirname, '../../../packages/brand/src/logo.svg'), 'utf8');
 const titles = {
-  today: '今日', docs: '文档', review: '复习统计', session: '翻卡', topics: '主题', topic: '知识地图',
+  today: '今日', docs: '文档', review: '复习统计', session: '回想问题', answer: '翻面评分', topics: '主题', topic: '知识地图',
   jobs: '任务队列', chat: '对话', me: '我的', login: '登录', import: '导入', search: '搜索', card: '卡片',
   reader: '阅读', job: '任务详情', node: '知识节点', topicEdit: '编辑主题', reviewSettings: '复习设置',
   memory: '记忆', archive: '回收站', appearance: '外观', models: '模型配置', ocr: '文档解析',

@@ -67,7 +67,7 @@ DARK=1 pnpm --filter @inwit/harmony preview session 360x780
 
 - `typecheck` 严格检查纯 TypeScript 和生成代码，ArkTS 页面由 Hvigor 编译。`test` 使用独立模拟传输，覆盖页面与 API 的对应关系、会话切换、同步、编辑冲突、上传恢复、复习评分及消息渲染。路由检查只能验证入口和调用存在。
 - `test:viewers` 通过临时 Chrome 配置加载本地 HTML，检查输入、撤销、划线和卡片定位、PDF 文本层、标记、跳转和暗色模式。非默认 Chrome 安装位置可通过 `CHROME_BIN` 指定。`lint` 需要 `devecocli` 在 PATH 内。
-- `preview` 用 SDK Previewer 编译和渲染临时工程，示例账号和数据仅来自 [tests/preview.ets](tests/preview.ets)。尺寸单位为 vp。图像及可独立打开的 `index.html` 保存到 `apps/harmony/build/previews/`。只更新图册时运行 `pnpm --filter @inwit/harmony gallery`。可预览 `docs`、`review`、`topics`、`topic`、`chat`、`jobs`、`me`、`login` 等。ArkWeb 内容需用阅读器测试或真机验收。
+- `preview` 用 SDK Previewer 编译和渲染临时工程，示例账号和数据仅来自 [tests/preview.ets](tests/preview.ets)。尺寸单位为 vp。图像及可独立打开的 `index.html` 保存到 `apps/harmony/build/previews/`。只更新图册时运行 `pnpm --filter @inwit/harmony gallery`。可预览 `docs`、`review`、`session`（问题）、`answer`（翻面）、`topics`、`topic`、`chat`、`jobs`、`me`、`login` 等。ArkWeb 内容需用阅读器测试或真机验收。
 
 ## 设备调试
 

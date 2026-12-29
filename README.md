@@ -14,9 +14,13 @@
 <p align="center">
   <a href="https://inwit.aimo.plus">inwit.aimo.plus</a>
   ·
+  <a href="https://www.ximing.ren/works/inwit/">作品介绍</a>
+  ·
   <a href="#产品理念">理念</a>
   ·
   <a href="#产品长什么样">截图</a>
+  ·
+  <a href="#鸿蒙原生版">鸿蒙版</a>
   ·
   <a href="#agent-替你做什么">Agent</a>
   ·
@@ -98,6 +102,31 @@ Inwit 是 **AI First**，同时追求 **纸上学习**。打开后先看到今�
 
 ---
 
+## 鸿蒙原生版
+
+在「今日」输入「为什么间隔练习有助于长期记忆？」时，末尾的问号会让「记下」变成「提问」。点一下，回答会保存在文档里。也可以拍一页书，或导入 PDF，在原句旁写批注、做卡片。
+
+到了复习时间，先看问题，想好再翻面。选「忘了」「模糊」或「想起来了」，Inwit 会据此安排下一次复习。需要上下文时，点卡片右上角的「原文」就能回去读。
+
+<p align="center">
+  <img src="docs/screenshots/readme/harmony-today.jpg" alt="鸿蒙今日页，快速记录、拍照和待复习入口" width="31%" />
+  <img src="docs/screenshots/readme/harmony-question.jpg" alt="复习卡正面，先回想间隔练习的原理" width="31%" />
+  <img src="docs/screenshots/readme/harmony-answer.jpg" alt="深色模式下翻面查看答案，按回想情况评分" width="31%" />
+</p>
+
+在手机、折叠屏和平板上登录同一账号，文档、卡片和复习进度与网页端共用。展开折叠屏，导航移到左侧，最近一周的复习记录与打卡日历可以并排看。
+
+<details>
+  <summary>展开查看宽屏复习页</summary>
+  <p align="center">
+    <img src="docs/screenshots/readme/harmony-wide.jpg" alt="鸿蒙宽屏双栏复习概览，左侧显示复习量与预测，右侧显示打卡和薄弱卡片" width="680" />
+  </p>
+</details>
+
+**当前为开发测试版。** 截图由 ArkUI 预览器使用示例数据生成。鸿蒙版尚未在应用市场上架，真机安装需要有效的调试签名。可查看[功能对照、构建与验收](apps/harmony/README.md)。
+
+---
+
 ## Agent 替你做什么
 
 Inwit 把 Agent 当成产品的一部分，而不是外挂聊天窗。配置好模型（设置 → 模型配置，用户 BYOK；系统可走百炼兜底）之后，后台 Agent 持续工作：
@@ -112,7 +141,7 @@ Inwit 把 Agent 当成产品的一部分，而不是外挂聊天窗。配置好�
 | 周报 | 回忆成功率、建议重学的概念 | 按周自动 |
 | 提取 / 识别 | 从原件抽文本，识别扫描页 | 导入 PDF 等 |
 
-切卡会直接写入，开题要你点头。三档反馈（忘了 / 模糊 / 想起来了）才改间隔。对话里对脑图的修改记在这篇文档的历史里，可以自行恢复。任务页能看见 Agent 在跑什么、失败了什么、用了多少 token。
+启用卡片确认后，文档生成的待选卡片经你确认才进入复习。主题建议也需要你点头。翻面后的三档反馈决定下次复习间隔。对话里对脑图的修改记在这篇文档的历史里，可以自行恢复。任务页能看见 Agent 在跑什么、失败了什么、用了多少 token。
 
 你在用的编码 Agent（Claude、Codex、Cursor……）也可以接入同一份数据：投喂笔记、提问制卡、看今日队列——装一个 skill 即可，见 [编码 Agent](#编码-agent)。对内 Agent 和对外 skill 操作的是同一份数据：你在网页里扔的，Claude 看得到；Claude 投喂的笔记，首页和文档列表立刻出现。
 
@@ -165,7 +194,7 @@ macOS 点红灯会隐藏窗口，并不退出，从程序坞再打开；「退�
 
 ### 鸿蒙端
 
-[HarmonyOS 客户端](apps/harmony/README.md)使用 ArkTS 和 ArkUI，支持手机、折叠屏和平板。沿用 Inwit 账号和学习数据，可以导入资料、在正文或 PDF 上做批注、提问、翻卡复习和查看主题图谱。
+[鸿蒙原生版](#鸿蒙原生版)使用 ArkTS 和 ArkUI。最低兼容 HarmonyOS 5.1（API 18），构建目标为 API 26。
 
 安装 HarmonyOS Command Line Tools 26 与 JDK 后，在仓库根目录运行以下命令生成未签名 HAP。签名、安装与离线预览见[构建与验收](apps/harmony/README.md)。
 
@@ -286,7 +315,7 @@ pi install git:github.com/ximing/inwit
 
 ## 架构
 
-服务端优先。Web / 桌面 / 移动共用同一套 API 与 DTO。
+Web、桌面、Expo 和鸿蒙客户端共用一套 API 和数据契约。鸿蒙端在构建时从共享 DTO 与 Expo 请求模块生成传输类型和请求函数，两种移动端复用同一套富文本编辑器与 PDF 阅读器。
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -294,6 +323,7 @@ pi install git:github.com/ximing/inwit
 │  Web (Vite + React 19 + @rabjs/react)                   │
 │  桌面 (Tauri 2，系统截图 / OCR)                           │
 │  移动 (Expo / React Native)                              │
+│  鸿蒙 (ArkTS / ArkUI + ArkWeb)                           │
 ├─────────────────────────────────────────────────────────┤
 │  服务端  Fastify 5 + drizzle-orm                         │
 │  认证 · BYOK 模型 · 文档 inbox · 复习队列 · 任务与用量     │

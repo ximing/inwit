@@ -9,6 +9,13 @@ let scratch = ''
 let graded = false
 const now = new Date().toISOString()
 
+function sampleDay(delta: number): string {
+  const date = new Date(now)
+  date.setDate(date.getDate() + delta)
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') +
+    '-' + String(date.getDate()).padStart(2, '0')
+}
+
 async function fixture(path: string, method: string, body: string | undefined, token: string, cookie: string): Promise<Reply> {
   let value = '[]'
   const endpoint = path.split('?')[0]
@@ -63,10 +70,16 @@ async function fixture(path: string, method: string, body: string | undefined, t
     graded = true
     value = '{}'
   }
-  if (endpoint === '/api/review/stats') value = '{"streak":{"current":8,"longest":21},"totalCards":126,"masteredCount":35,"retention7d":87,"reviews7d":62,"overdueCount":2,"last7Days":{"forgot":3,"fuzzy":5,"remembered":54,"total":62},"forecast":[{"date":"2026-12-29","count":7},{"date":"2026-12-30","count":9},{"date":"2026-12-31","count":13},{"date":"2027-01-01","count":8},{"date":"2027-01-02","count":5},{"date":"2027-01-03","count":11},{"date":"2027-01-04","count":7}],"daily":[{"date":"2026-12-23","forgot":0,"fuzzy":1,"remembered":5},{"date":"2026-12-24","forgot":1,"fuzzy":0,"remembered":9},{"date":"2026-12-25","forgot":0,"fuzzy":1,"remembered":6},{"date":"2026-12-26","forgot":0,"fuzzy":0,"remembered":8},{"date":"2026-12-27","forgot":1,"fuzzy":1,"remembered":10},{"date":"2026-12-28","forgot":1,"fuzzy":2,"remembered":11},{"date":"2026-12-29","forgot":0,"fuzzy":0,"remembered":5}]}'
+  if (endpoint === '/api/review/stats') value = '{"streak":{"current":8,"longest":21},"totalCards":126,"masteredCount":35,"retention7d":87,"reviews7d":62,"overdueCount":2,"last7Days":{"forgot":3,"fuzzy":5,"remembered":54,"total":62},"forecast":[{"date":"' + sampleDay(0) + '","count":7},{"date":"' + sampleDay(1) + '","count":9},{"date":"' + sampleDay(2) + '","count":13},{"date":"' + sampleDay(3) + '","count":8},{"date":"' + sampleDay(4) + '","count":5},{"date":"' + sampleDay(5) + '","count":11},{"date":"' + sampleDay(6) + '","count":7}],"daily":[{"date":"' + sampleDay(-6) + '","forgot":0,"fuzzy":1,"remembered":5},{"date":"' + sampleDay(-5) + '","forgot":1,"fuzzy":0,"remembered":9},{"date":"' + sampleDay(-4) + '","forgot":0,"fuzzy":1,"remembered":6},{"date":"' + sampleDay(-3) + '","forgot":0,"fuzzy":0,"remembered":8},{"date":"' + sampleDay(-2) + '","forgot":1,"fuzzy":1,"remembered":10},{"date":"' + sampleDay(-1) + '","forgot":1,"fuzzy":2,"remembered":11},{"date":"' + sampleDay(0) + '","forgot":0,"fuzzy":0,"remembered":5}]}'
   if (endpoint === '/api/jobs') value = '{"items":[{"id":"j","summary":"街角与街区的尺度","status":"running","type":"extract","updatedAt":"NOW"}],"total":1}'
   if (endpoint === '/api/jobs/queue') value = '{"running":[{"id":"j","type":"extract","summary":"街角与街区的尺度","status":"running","startedElapsedSec":12,"description":"正在提取 PDF 正文"}],"pending":[{"id":"k","type":"weekly_report","summary":"本周学习周报","status":"pending","description":"等待前面的任务完成"}],"counts":{"pending":1,"running":1,"failed":0,"doneToday":5}}'
-  if (endpoint === '/api/review/checkins') value = '{"days":[]}'
+  if (endpoint === '/api/review/checkins') {
+    const days = [8, 6, 10, 7, 8, 12, 14, 5].map((count: number, i: number): string =>
+      '{"date":"' + sampleDay(i - 7) + '","count":' + count + '}')
+    value = '{"days":[' + days.join(',') + ']}'
+  }
+  if (endpoint === '/api/review/stats/topics') value = '[{"topicId":"t","title":"认知科学","reviews7d":39,"retention7d":87},{"topicId":"s","title":"城市观察","reviews7d":23,"retention7d":87}]'
+  if (endpoint === '/api/review/struggling') value = '[{"id":"c1","concept":"计划谬误","struggleCount":3},{"id":"c2","concept":"提取练习","struggleCount":2}]'
   if (endpoint === '/api/jobs/usage') value = '{"total":2500,"daily":[],"byType":[]}'
   return { status: 200, body: value.replace(/NOW/g, now) }
 }
