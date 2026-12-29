@@ -25,14 +25,22 @@ for (const part of ['entry/src', 'entry/oh-package.json5', 'entry/build-profile.
 const ets = join(project, 'entry/src/main/ets');
 const data = readFileSync(join(root, 'tests/preview.ets'), 'utf8').replace('PREVIEW_SCREEN', page);
 writeFileSync(join(ets, 'core/Platform.ets'), data);
+writeFileSync(join(ets, 'core/DraftFiles.ets'),
+  readFileSync(join(root, 'tests/preview-drafts.ets'), 'utf8').replace('PREVIEW_SCREEN', page));
 const tabs = ['today', 'docs', 'review', 'topics', 'jobs', 'me'];
 const index = join(ets, 'pages/Index.ets');
 const initial = page === 'login' ? '' : tabs.includes(page)
   ? 'this.app.switchTab(' + tabs.indexOf(page) + ')'
+  : page === 'create' ? 'this.app.switchTab(1)'
   : page === 'answer' ? "this.app.open('session')"
   : page === 'chat' ? "this.app.open('chat', '', 'history:chat-1')" : "this.app.open('" + page + "', 'doc-1')";
 writeFileSync(index, readFileSync(index, 'utf8').replace('this.app.enter(await restoreAccount())',
-  'this.app.enter(await restoreAccount())\n      ' + initial));
+  "this.app.draftDir = 'preview'\n      this.app.enter(await restoreAccount())\n      " + initial));
+if (page === 'create') {
+  const documents = join(ets, 'pages/Documents.ets');
+  writeFileSync(documents, readFileSync(documents, 'utf8')
+    .replace('@State creating: boolean = false', '@State creating: boolean = true'));
+}
 if (page === 'answer') {
   const session = join(ets, 'pages/Session.ets');
   const source = readFileSync(session, 'utf8');

@@ -1,5 +1,7 @@
 import { Frame, Space, message } from '../core/Space'
 import { documentWindow, resultCount, search, unique } from '../core/Library'
+import { QuickCapture } from '../ui/QuickCapture'
+import { DraftLink } from './Drafts'
 import { saveInfo } from '../core/Writer'
 import { deleteDocument, retryDocument } from '../generated/api'
 import { DocumentListItem, SearchAnnotation, SearchCard, SearchResult } from '../generated/models'
@@ -135,6 +137,7 @@ export struct Documents {
   private createMenu() {
     Column() {
       Heading({ title: '新建', link: '收起', action: () => this.close() })
+      QuickCapture({ submitted: () => this.close() })
       LineItem({ title: '空白文档', icon: $r('app.media.ic_notebook_pen'), action: () => this.start('reader', '') })
       LineItem({ title: '导入文件', detail: 'PDF、Word、EPUB、Markdown、TXT',
         icon: $r('app.media.ic_file_up'), action: () => this.start('import', 'file') })
@@ -151,6 +154,7 @@ export struct Documents {
           if (this.creating) this.close()
           else {
             this.editing = null
+            if (this.app.captureReady && !this.app.draft && !this.app.sending) this.app.pickTopic(this.topic)
             this.creating = true
             this.list.scrollTo({ xOffset: 0, yOffset: 0 })
             this.app.guard(0, () => this.close())
@@ -169,6 +173,7 @@ export struct Documents {
           if (this.editing) {
             ListItem() { this.actions(this.editing) }
           }
+          if (this.app.recoveries.length) { ListItem() { DraftLink() } }
           if (this.docs.length) {
             ListItem() {
               Row() {

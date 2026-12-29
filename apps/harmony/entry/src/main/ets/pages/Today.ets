@@ -1,9 +1,11 @@
 import { acceptAnnotationResurface, dismissAnnotationResurface, acceptTopicSuggestion, dismissTopicSuggestion } from '../generated/api'
 import { DocumentListItem, Job } from '../generated/models'
 import { Space, message } from '../core/Space'
-import { capture, HomeData, homeBusy, isQuestion, jobName, loadHome, statusName, todayText } from '../core/Feed'
-import { ACCENT, BODY, DocumentRow, Glyph, GOLD, GREEN, Heading, Hint, IconButton, INK, LINE,
-  LineItem, MUTED, Pill, RED, SUBTLE, SURFACE, TopicStrip, WASH } from '../ui/Elements'
+import { QuickCapture } from '../ui/QuickCapture'
+import { DraftLink } from './Drafts'
+import { HomeData, homeBusy, jobName, loadHome, statusName, todayText } from '../core/Feed'
+import { ACCENT, BODY, DocumentRow, Glyph, GOLD, GREEN, Heading, Hint, IconButton, INK,
+  LineItem, MUTED, Pill, RED, SURFACE, WASH } from '../ui/Elements'
 
 @Component
 export struct Today {
@@ -14,11 +16,8 @@ export struct Today {
   @State data: HomeData | null = null
   @State loading: boolean = true
   @State refreshing: boolean = false
-  @State sending: boolean = false
   @State working: boolean = false
   @State error: string = ''
-  @State choosing: boolean = false
-  @State mode: number = 0
   @State dateLabel: string = todayText(new Date())
   private timer: number = -1
   private serial: number = 0
@@ -74,26 +73,6 @@ export struct Today {
     }
   }
 
-  private async send(): Promise<void> {
-    if (this.sending || !this.app.draft.trim()) return
-    const submitted = this.app.draft
-    const question = isQuestion(submitted, this.mode)
-    this.sending = true
-    try {
-      await capture(submitted, this.app.topic, this.mode)
-      if (this.app.draft === submitted) this.app.draft = ''
-      this.mode = 0
-      this.choosing = false
-      this.getUIContext().getFocusController().clearFocus()
-      this.app.notify(question ? '已提交问题，正在回答' : '已保存到文档，正在消化')
-      if (this.active) this.reload()
-    } catch (e) {
-      this.app.notify(message(e as Error))
-    } finally {
-      this.sending = false
-    }
-  }
-
   private async decide(topic: boolean, accept: boolean): Promise<void> {
     if (!this.data || this.working) return
     this.working = true
@@ -101,7 +80,7 @@ export struct Today {
       if (topic && this.data.suggestion) {
         if (accept) {
           const result = await acceptTopicSuggestion(this.data.suggestion.key)
-          this.app.topic = result.topic.id
+          this.app.pickTopic(result.topic.id)
           this.app.sync()
           this.app.notify('已创建主题「' + result.topic.title + '」')
         } else {
@@ -139,42 +118,7 @@ export struct Today {
 
   @Builder
   private compose() {
-    Column({ space: 9 }) {
-      TextArea({ text: this.app.draft, placeholder: '记下刚学到的，或问个问题…' })
-        .onChange((v: string) => { this.app.draft = v }).fontSize(17).lineHeight(26)
-        .fontColor(INK).placeholderColor(MUTED).maxLength(100000).padding(1)
-        .height(this.app.wide ? 136 : 94).backgroundColor(Color.Transparent).id('capture')
-      if (this.choosing) {
-        TopicStrip({ selected: this.app.topic, first: '不指定主题',
-          change: (value: string) => { this.app.topic = value; this.choosing = false } })
-        Row() {
-          Text('新建主题').fontSize(14).fontColor(RED).height(34).onClick(() => this.app.open('topicEdit', '', 'capture'))
-          Blank()
-          Text('收起').fontSize(14).fontColor(MUTED).height(34).onClick(() => { this.choosing = false })
-        }.width('100%')
-      }
-      Row({ space: 8 }) {
-        Row({ space: 5 }) {
-          Glyph($r('app.media.ic_tags'), 17, this.app.topic ? RED : MUTED)
-          Text(this.app.topics.find(t => t.id === this.app.topic)?.title || '主题')
-            .fontSize(14).fontColor(this.app.topic ? RED : BODY).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        }.height(40).layoutWeight(1).onClick(() => { this.choosing = !this.choosing })
-        Button(this.mode === 0 ? '自动' : this.mode === 1 ? '笔记' : '提问')
-          .backgroundColor(Color.Transparent).fontSize(14).fontColor(BODY).padding(4)
-          .bindMenu([{ value: '自动识别问号', action: () => { this.mode = 0 } },
-            { value: '保存为笔记', action: () => { this.mode = 1 } }, { value: '作为问题', action: () => { this.mode = 2 } }])
-        Button({ type: ButtonType.Capsule }) {
-          Row({ space: 6 }) {
-            Text(this.sending ? '提交中' : isQuestion(this.app.draft, this.mode) ? '提问' : '记下')
-              .fontColor(Color.White).fontSize(14).fontWeight(FontWeight.Medium)
-            Glyph($r('app.media.ic_arrow_up'), 16, Color.White)
-          }
-        }.height(39).padding({ left: 15, right: 14 }).backgroundColor(ACCENT)
-        .enabled(!this.sending && !!this.app.draft.trim()).onClick(() => { this.send() }).id('send-note')
-      }.width('100%')
-    }.width('100%').backgroundColor(SURFACE).borderRadius(20).padding(16)
-    .border({ color: LINE, width: 0.75 }).shadow({ radius: 12, offsetY: 4, color: '#083C301E' })
+    QuickCapture()
     Row({ space: 10 }) {
       Pill({ label: '导入', icon: $r('app.media.ic_file_up'), action: () => this.app.open('import', '', this.app.topic) })
       Pill({ label: '拍照', icon: $r('app.media.ic_camera'), action: () => this.app.open('import', 'camera', this.app.topic) })
@@ -261,6 +205,7 @@ export struct Today {
           Flex({ direction: this.app.wide ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Start }) {
             Column() {
               this.compose()
+              if (this.app.recoveries.length) { DraftLink() }
               this.review()
               if (this.data?.report) {
                 LineItem({ title: this.data!.report!.title, icon: $r('app.media.ic_book_marked'),

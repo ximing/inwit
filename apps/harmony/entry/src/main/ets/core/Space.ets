@@ -1,3 +1,5 @@
+import { DraftFiles } from './DraftFiles'
+import { DraftBook } from './Drafts'
 import { affected } from './Sync'
 import { getReviewToday, listTopics } from '../generated/api'
 import { ConversationSelection, SyncChange, Topic, User } from '../generated/models'
@@ -32,6 +34,17 @@ export class Space {
   topics: Topic[] = []
   due: number = 0
   draft: string = ''
+  captureMode: number = 0
+  captureReady: boolean = false
+  sending: boolean = false
+  draftDir: string = ''
+  book: DraftBook | null = null
+  recoveries: string[] = []
+  private captureTimer: number = 0
+  private captureDirty: boolean = false
+  private localWarning: boolean = false
+  private topicsLoaded: boolean = false
+  private listing: number = 0
   topic: string = ''
   refresh: number = 0
   detailRevision: number = 0
@@ -81,6 +94,7 @@ export class Space {
   }
 
   enter(me: User | null): void {
+    this.flushCapture()
     this.rev++
     this.badge++
     this.user = me
@@ -92,9 +106,78 @@ export class Space {
     this.topics = []
     this.tab = 0
     this.draft = ''
+    this.book = null
+    this.localWarning = false
+    this.captureDirty = false
+    this.captureReady = false
+    this.sending = false
+    this.captureMode = 0
+    this.recoveries = []
+    this.topicsLoaded = false
+    if (me) this.restoreLocal(me.id)
     this.due = 0
     this.onAccount(me?.id || '')
     if (me) this.sync()
+  }
+
+  private async restoreLocal(owner: string): Promise<void> {
+    let book: DraftBook | null = null
+    try {
+      if (!this.draftDir) throw new Error('无法访问应用目录')
+      book = new DraftBook(new DraftFiles(this.draftDir), owner)
+      this.book = book
+      this.refreshDrafts()
+      const saved = await book.quick()
+      if (saved && this.book === book) {
+        this.draft = saved.text
+        this.captureMode = saved.mode
+        this.topic = !this.topicsLoaded || this.topics.some(item => item.id === saved.topic) ? saved.topic : ''
+      }
+    } catch {
+      if (this.book === book) this.notify('暂时无法读取本机草稿')
+    } finally {
+      if (this.book === book) this.captureReady = true
+    }
+  }
+
+  async refreshDrafts(): Promise<void> {
+    const book = this.book
+    const ticket = ++this.listing
+    if (!book) return
+    try {
+      const keys = await book.list()
+      if (this.book === book && ticket === this.listing) this.recoveries = keys
+    } catch {
+      if (this.book === book) this.notify('暂时无法列出本机草稿')
+    }
+  }
+
+  editCapture(text: string, mode: number, topic: string): void {
+    this.draft = text
+    this.captureMode = mode
+    this.topic = topic
+    this.captureDirty = true
+    clearTimeout(this.captureTimer)
+    this.captureTimer = setTimeout(() => this.flushCapture(), 300)
+  }
+
+  pickTopic(topic: string): void {
+    this.editCapture(this.draft, this.captureMode, topic)
+  }
+
+  flushCapture(): void {
+    clearTimeout(this.captureTimer)
+    const book = this.book
+    if (!this.captureDirty || !book) return
+    this.captureDirty = false
+    book.saveQuick({ text: this.draft, topic: this.topic, mode: this.captureMode }).then(() => {
+      if (book === this.book) this.localWarning = false
+    }).catch(() => {
+      if (book !== this.book) return
+      this.captureDirty = true
+      if (!this.localWarning) this.notify('本机草稿保存失败，请检查可用空间')
+      this.localWarning = true
+    })
   }
 
   async logout(): Promise<void> {
@@ -125,7 +208,8 @@ export class Space {
       const topics = await listTopics('active')
       if (generation !== this.rev) return
       this.topics = topics
-      if (!topics.some(t => t.id === this.topic)) this.topic = ''
+      this.topicsLoaded = true
+      if (this.topic && !topics.some(t => t.id === this.topic)) this.pickTopic('')
     } catch {
       // Keep the previous list if offline. Topics has a visible retry action.
     }

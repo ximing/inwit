@@ -216,7 +216,7 @@ export struct TopicEditor {
       this.app.pop()
       if (kind === 'delete' && this.app.frames[this.app.frames.length - 1]?.id === id) this.app.pop()
       if (topic && !id) {
-        if (this.frame.anchor === 'capture') this.app.topic = topic.id
+        if (this.frame.anchor === 'capture') this.app.pickTopic(topic.id)
         else this.app.open('topic', topic.id)
       }
       this.app.refresh++

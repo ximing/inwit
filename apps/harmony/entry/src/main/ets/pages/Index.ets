@@ -1,6 +1,7 @@
 import { Today } from './Today'
 import { Session } from './Session'
 import { Review, ReviewSettingsPage } from './Review'
+import { DraftPage } from './Drafts'
 import { Documents, SearchPage } from './Documents'
 import { Sync } from '../core/Sync'
 import { SyncChange } from '../generated/models'
@@ -48,11 +49,13 @@ struct Index {
   private updates: Sync = new Sync((reset: boolean, changes: SyncChange[]) => this.app.applyChanges(reset, changes))
 
   aboutToDisappear(): void {
+    this.app.flushCapture()
     this.updates.watch('', false)
     this.app.onAccount = () => {}
   }
 
   aboutToAppear(): void {
+    this.app.draftDir = this.getUIContext().getHostContext()?.filesDir || ''
     this.app.onAccount = (user: string) => this.updates.watch(user, this.active)
     this.app.notify = (value: string) => {
       this.getUIContext().getPromptAction().showToast({ message: value, duration: 2300 })
@@ -95,6 +98,7 @@ struct Index {
   }
 
   private resume(): void {
+    if (!this.active) this.app.flushCapture()
     this.updates.watch(this.app.user?.id || '', this.active)
     if (this.active && this.app.user) {
       this.app.refresh++
@@ -179,6 +183,8 @@ struct Index {
       SearchPage({ frame: frame, active: this.app.top === frame.key, revision: this.app.detailRevision })
     } else if (frame.kind === 'import') {
       ImportPage({ frame: frame })
+    } else if (frame.kind === 'drafts') {
+      DraftPage({ active: this.app.top === frame.key })
     } else if (frame.kind === 'reader') {
       Reader({ frame: frame, active: this.app.top === frame.key, revision: this.app.detailRevision })
     } else if (frame.kind === 'card') {

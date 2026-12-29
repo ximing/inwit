@@ -27,6 +27,20 @@
       hilog.error(0x0001, 'InwitSmoke', 'FAIL %{public}s', phase)
     }
     try {
+      phase = 'quick draft'
+      const book = this.app.book
+      if (!book) throw new Error('draft book')
+      await book.saveQuick({ text: '测试草稿', mode: 0, topic: '' })
+      await book.saveQuick({ text: '保留问号？', mode: 1, topic: 't' })
+      const note = await book.quick()
+      if (note?.text !== '保留问号？' || note.mode !== 1 || note.topic !== 't') throw new Error('draft read')
+      await book.saveQuick({ text: '', mode: 0, topic: '' })
+      if (await book.quick()) throw new Error('draft clear')
+      hilog.info(0x0001, 'InwitSmoke', 'PASS quick draft write, replace, read and erase')
+    } catch {
+      hilog.error(0x0001, 'InwitSmoke', 'FAIL %{public}s', phase)
+    }
+    try {
       phase = 'secure save'
       await storeSession('synthetic-1')
       await storeSession('synthetic-2')

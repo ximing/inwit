@@ -1,3 +1,5 @@
+import { util } from '@kit.ArkTS'
+import { EditorJournal } from '../core/Drafts'
 import { webview } from '@kit.ArkWeb'
 import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { pasteboard } from '@kit.BasicServicesKit'
@@ -12,7 +14,7 @@ import { pdfGoToInjection, pdfMarqueeInjection, pdfPageLabel } from '../generate
 import { acceptCard, acceptProposedCards, deleteAnnotation, deleteDocument, enqueueSelectionCards,
   getAnnotationImage, getDocument, getDocumentFile, listDocumentAnnotations, rejectCard,
   retryDocument } from '../generated/api'
-import { Annotation, DocumentCard, DocumentDetail } from '../generated/models'
+import { Annotation, DocumentCard, DocumentDetail, PmDoc } from '../generated/models'
 import { Mindmap } from '../ui/Mindmap'
 import { EditorTools, PassageEditor } from '../ui/EditorTools'
 import { ACCENT, Action, BODY, dateText, Field, GOLD, GREEN, Heading, Hint, IconButton, INK, LINE,
@@ -42,6 +44,9 @@ export struct Reader {
   @State editing: boolean = false
   @State saving: boolean = false
   @State dirty: boolean = false
+  @State recovered: boolean = false
+  @State localWarning: string = ''
+  @State localSaved: boolean = false
   @State changed: boolean = false
   @State saveError: string = ''
   @State working: boolean = false
@@ -57,6 +62,8 @@ export struct Reader {
   @State renderWeb: boolean = true
   private controller: webview.WebviewController = new webview.WebviewController()
   private port: EnginePort = new EnginePort()
+  private journal: EditorJournal | null = null
+  private checkpointTimer: number = 0
   private saveTimer: number = 0
   private loadTimer: number = 0
   private readyTimer: number = 0
@@ -75,7 +82,10 @@ export struct Reader {
     this.port.receive = (event: ReaderEvent) => this.receive(event)
     this.app.guard(this.frame.key, () => this.back())
     this.anchor = this.frame.anchor
-    if (this.frame.id === 'new') {
+    if (this.frame.id === 'draft') {
+      this.resumeDraft()
+    } else if (this.frame.id === 'new') {
+      this.startJournal()
       this.doc = blank(this.anchor)
       this.anchor = ''
       this.editing = true
@@ -90,6 +100,8 @@ export struct Reader {
     this.loadId++
     this.app.guard(this.frame.key)
     this.port.close()
+    this.journal?.close()
+    clearTimeout(this.checkpointTimer)
     clearTimeout(this.saveTimer)
     clearTimeout(this.loadTimer)
     clearTimeout(this.readyTimer)
@@ -100,13 +112,14 @@ export struct Reader {
     else if (this.form) this.formBack()
     else if (this.actionMenu) this.actionMenu = false
     else if (this.working || this.saving) this.app.notify('请等当前操作完成')
-    else if (this.editing && (this.dirty || this.saveError)) {
-      this.app.ask('放弃未保存的修改？', '留在本页可继续编辑、重试保存或另存副本。', '放弃修改',
-        () => {
-          if (this.saving) { this.app.notify('请等当前保存完成'); return }
-          clearTimeout(this.saveTimer)
-          this.app.finish(this.frame.key)
-        })
+    else if (this.editing && this.dirty) {
+      if (!this.journal || this.localWarning) {
+        this.app.ask('放弃未保存的修改？', '本机暂存失败。留在本页可以重试保存，退出会丢失最新修改。', '放弃修改',
+          () => { if (!this.saving) this.app.finish(this.frame.key) })
+      } else {
+        this.app.ask('将修改保留在本机？', '稍后可从「今日」或「文档」继续编辑，保存时会新建一份副本。',
+          '暂存并退出', () => this.keepLocal())
+      }
     } else if (this.tab) this.tab = 0
     else this.app.finish(this.frame.key)
   }
@@ -122,8 +135,9 @@ export struct Reader {
     if (this.foreground && this.active) {
       this.themeChanged()
       if (!this.editing && this.doc?.id && !this.form && !this.working) this.load()
-    } else if (this.editing && this.dirty && !this.saving && !this.changed) {
-      this.save(false)
+    } else if (this.editing && this.dirty) {
+      if (this.recovered || this.changed || this.saving) this.checkpoint()
+      else this.save(false)
     }
   }
 
@@ -182,7 +196,8 @@ export struct Reader {
 
   private async run(script: string): Promise<void> {
     if (this.closed) throw new Error('阅读页已关闭')
-    await this.controller.runJavaScript(script)
+    try { await this.controller.runJavaScript(script) }
+    catch { throw new Error('阅读器无响应，请重试') }
   }
 
   private send(script: string): void {
@@ -260,29 +275,117 @@ export struct Reader {
     this.actionMenu = false
     this.tab = 0
     this.selection = null
+    this.startJournal()
     this.editing = true
     this.send(editable(true))
   }
 
+  private startJournal(key: string = ''): void {
+    this.journal?.close()
+    this.localSaved = false
+    this.localWarning = ''
+    if (this.app.book) this.journal = new EditorJournal(this.app.book, key || util.generateRandomUUID())
+  }
+
+  private async resumeDraft(): Promise<void> {
+    const book = this.app.book
+    this.loading = true
+    this.error = ''
+    try {
+      if (!book) throw new Error('无法访问本机草稿')
+      const saved = await book.read(this.frame.anchor)
+      if (this.closed || this.app.book !== book) return
+      this.startJournal(this.frame.anchor)
+      this.anchor = ''
+      // Never reuse the source document ID. Recovery is local until the user
+      // explicitly saves a new copy, even during background transitions.
+      const doc = blank(saved.topic)
+      doc.title = saved.title
+      doc.contentJson = saved.content
+      this.doc = doc
+      this.title = saved.title
+      this.editing = true
+      this.recovered = true
+      this.localSaved = true
+    } catch (e) { this.error = message(e as Error) }
+    finally { this.loading = false }
+  }
+
   private mark(): void {
     this.snapshotVersion++
+    this.journal?.changed()
+    this.localSaved = false
     this.dirty = true
+    clearTimeout(this.checkpointTimer)
     clearTimeout(this.saveTimer)
-    if (!this.changed) this.saveTimer = setTimeout(() => this.save(false), SAVE_DEBOUNCE_MS)
+    if (this.journal) this.checkpointTimer = setTimeout(() => this.checkpoint(), 600)
+    if (!this.recovered && !this.changed) this.saveTimer = setTimeout(() => this.save(false), SAVE_DEBOUNCE_MS)
+  }
+
+  private snapshot(): Promise<PmDoc> {
+    const capture = (): Promise<PmDoc> => this.port.snapshot((script: string) => this.run(script))
+    if (!this.journal) return capture()
+    return this.journal.snapshot(this.title, this.doc?.topicId || '', capture, () => {
+      this.localWarning = '本机草稿写入失败，请检查可用空间'
+    })
+  }
+
+  private async checkpoint(): Promise<void> {
+    clearTimeout(this.checkpointTimer)
+    if (!this.ready || !this.dirty || this.closed || !this.journal) return
+    const version = this.snapshotVersion
+    try {
+      await this.snapshot()
+      if (this.closed || version !== this.snapshotVersion || !this.dirty) return
+      if (this.journal.checkpointed()) {
+        this.localWarning = ''
+        this.localSaved = true
+      }
+    } catch (e) {
+      if (!this.closed && version === this.snapshotVersion) this.localWarning = message(e as Error)
+    }
+  }
+
+  private async keepLocal(): Promise<void> {
+    if (this.saving || this.working || this.closed) return
+    if (!this.dirty) { this.app.finish(this.frame.key); return }
+    clearTimeout(this.saveTimer)
+    this.saving = true
+    try {
+      await this.checkpoint()
+      if (this.closed) return
+      if (!this.journal?.checkpointed()) {
+        this.app.notify('最新修改未能暂存，请留在本页重试')
+        return
+      }
+      this.app.refreshDrafts()
+      this.app.finish(this.frame.key)
+    } finally { this.saving = false }
   }
 
   private async save(done: boolean, copy: boolean = false): Promise<void> {
-    if (this.saving || !this.doc || !this.ready || !this.editing || this.working) return
+    if (this.saving || !this.doc || !this.ready || !this.editing || this.working || this.closed) return
+    if ((this.recovered && !done) || (this.changed && !copy)) return
+    if (!this.doc.id && !this.dirty && !this.recovered) {
+      if (done) this.app.notify('请先写下标题或正文')
+      return
+    }
     const version = this.snapshotVersion
     const title = this.title
     this.saving = true
     clearTimeout(this.saveTimer)
     try {
-      const doc = await this.port.snapshot((script: string) => this.run(script))
+      const doc = await this.snapshot()
+      if (this.closed) return
+      if (version !== this.snapshotVersion) {
+        this.saveTimer = setTimeout(() => this.save(done, copy), 300)
+        return
+      }
       if (this.dirty || !this.doc.id || copy) {
         const saved = await saveDraft(this.doc, title, doc, copy)
         if (this.closed) return
         this.doc = saved
+        this.recovered = false
         this.app.refresh++
       }
       this.saveError = ''
@@ -292,6 +395,19 @@ export struct Reader {
         return
       }
       this.dirty = false
+      this.localSaved = false
+      this.localWarning = ''
+      clearTimeout(this.checkpointTimer)
+      if (this.journal) {
+        try { await this.journal.clear() }
+        catch { this.app.notify('文档已同步，本机草稿清理失败') }
+        if (this.closed) return
+        this.app.refreshDrafts()
+      }
+      if (version !== this.snapshotVersion) {
+        this.saveTimer = setTimeout(() => this.save(done), 300)
+        return
+      }
       if (done) {
         this.editing = false
         this.send(editable(false))
@@ -301,6 +417,7 @@ export struct Reader {
     } catch (e) {
       this.saveError = message(e as Error)
       this.changed = e instanceof Conflict
+      if (this.changed) clearTimeout(this.saveTimer)
     } finally { this.saving = false }
   }
 
@@ -447,11 +564,12 @@ export struct Reader {
         IconButton({ icon: $r('app.media.ic_chevron_left'), label: '返回', action: () => { this.app.back() } })
         TextInput({ text: this.title, placeholder: '文档标题' }).fontWeight(FontWeight.Bold)
           .maxLength(500).fontSize(17).backgroundColor(Color.Transparent).fontColor(INK).padding(0).layoutWeight(1)
-          .onChange((v: string) => { this.title = v; this.mark() })
+          .enabled(this.ready).onChange((v: string) => { this.title = v; this.mark() })
         if (this.saving || this.working) {
           LoadingProgress().height(28).width(28).color(ACCENT)
         } else {
-          Pill({ label: '完成', icon: $r('app.media.ic_check'), selected: true, action: () => this.save(true) })
+          Pill({ label: this.recovered || this.changed ? '保存副本' : '完成', icon: $r('app.media.ic_check'),
+            selected: true, action: () => this.save(true, this.changed) })
         }
       }.width('100%').padding({ left: 5, right: 12 })
       if (this.saveError) {
@@ -459,8 +577,14 @@ export struct Reader {
           Text(this.saveError).fontSize(13).lineHeight(19).fontColor(RED).layoutWeight(1)
           Pill({ label: this.changed ? '另存副本' : '重试', action: () => this.save(true, this.changed) })
         }.width('100%').padding({ left: 20, right: 16 })
+      } else if (this.localWarning) {
+        Text(this.localWarning).fontSize(12).fontColor(RED)
+      } else if (this.recovered) {
+        Text(this.saving ? '正在保存副本…' : this.localSaved ? '已暂存到本机，保存副本后同步' : '本机草稿 · 正在暂存…')
+          .fontSize(12).fontColor(MUTED)
       } else {
-        Text(this.saving ? '保存中…' : this.dirty ? '尚未保存' : this.doc?.id ? '已保存' : '开始写作后自动保存')
+        Text(this.saving ? '保存中…' : this.dirty ? this.localSaved ? '已暂存到本机' : '尚未保存' :
+          this.doc?.id ? '已保存' : '开始写作后自动保存')
           .fontSize(12).fontColor(MUTED)
       }
     }.padding({ top: 8, bottom: 8 }).border({ width: { bottom: 0.6 }, color: LINE })
@@ -502,7 +626,11 @@ export struct Reader {
       if (this.error || this.doc?.status === 'failed') {
         Row({ space: 8 }) {
           Text(this.error || this.doc?.failReason || '消化失败').fontSize(13).fontColor(RED).maxLines(3).layoutWeight(1)
-          Pill({ label: '重试', action: () => { if (this.error) this.load(); else this.act('retry', this.doc!.id) } })
+          Pill({ label: '重试', action: () => {
+            if (this.error) this.load()
+            else this.app.ask('重新消化文档？', '会再次调用模型，可能产生用量。', '重新消化',
+              () => this.act('retry', this.doc!.id))
+          } })
         }
       } else if (this.doc?.status === 'pending') {
         Text('资料处理中，完成后会自动更新。').fontSize(13).fontColor(GOLD)
@@ -713,7 +841,8 @@ export struct Reader {
         TopBar({ title: this.doc?.title || '文档' })
       }
       if (!this.doc) {
-        Hint({ loading: this.loading, error: this.error, retry: () => this.load() })
+        Hint({ loading: this.loading, error: this.error,
+          retry: () => { if (this.frame.id === 'draft') this.resumeDraft(); else this.load() } })
         Blank()
       } else {
         Stack() {

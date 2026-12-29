@@ -88,12 +88,21 @@ def offline_reader(work):
     vault = ets / 'core/Vault.ets'
     require('inwit.harmony.session' in vault.read_text(), 'Check fixture alias')
     vault.write_text(vault.read_text().replace('inwit.harmony.session', 'inwit.fixture.session'))
+    drafts = ets / 'core/Drafts.ts'
+    require('inwit-draft-v1-' in drafts.read_text(), 'Check draft fixture namespace')
+    drafts.write_text(drafts.read_text().replace('inwit-draft-v1-', 'inwit-fixture-draft-v1-'))
     for name in ('entryability/EntryAbility.ets', 'core/Appearance.ets'):
         path = ets / name
         path.write_text(path.read_text().replace("name: 'inwit'", "name: 'inwit-fixture'"))
     sample = subprocess.check_output(['node', '--input-type=module', '-e',
                                       "import {sample} from './tests/sample.mjs'; console.log(sample())"],
                                      cwd=ROOT, text=True).strip()
+    media = ets / 'core/Media.ets'
+    source, count = re.subn(r'(export async function putBytes\([^\n]+\{)\n.*?\n\}',
+                            lambda match: match.group(1) + "\n  throw new Error('Offline fixture')\n}",
+                            media.read_text(), flags=re.S)
+    require(count == 1 and 'rcp.' not in source, 'Check offline upload isolation')
+    media.write_text(source.replace("import { rcp } from '@kit.RemoteCommunicationKit'\n", ''))
     engine = ets / 'core/Engine.ts'
     require(sample.startswith('data:application/pdf;base64,') and 'pdfOpenInjection(url)' in engine.read_text(),
             'Check PDF fixture')

@@ -15,6 +15,13 @@
       const pm = await this.port.snapshot((script: string) => this.run(script))
       if (!JSON.stringify(pm).includes(marker)) throw new Error('bridge')
       if (!this.dirty) throw new Error('change')
+      phase = 'editor checkpoint'
+      await this.checkpoint()
+      const journal = this.journal
+      const book = this.app.book
+      if (!journal || !book || !journal.checkpointed()) throw new Error('checkpoint')
+      const checkpoint = await book.read(journal.key)
+      if (!JSON.stringify(checkpoint.content).includes(marker)) throw new Error('checkpoint body')
       phase = 'save'
       await this.save(true)
       await new Promise<void>(resolve => setTimeout(resolve, 460))
@@ -28,6 +35,9 @@
         phase = 'edit mode not closed ' + this.saveError.slice(0, 140) + ' v' + this.snapshotVersion
         throw new Error('ui')
       }
+      phase = 'clear checkpoint'
+      if ((await book.list()).includes(journal.key)) throw new Error('checkpoint persisted')
+      hilog.info(0x0001, 'InwitSmoke', 'PASS editor checkpoint and cleanup after save')
       phase = 'reload'
       const reload = await this.port.snapshot((script: string) => this.run(script))
       if (!JSON.stringify(reload).includes(marker)) throw new Error('reopen')
