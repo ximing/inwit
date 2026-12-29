@@ -256,7 +256,8 @@ export function ensureEntityMarksOnEditor(
   }
 
   if (!changed) return false;
-  editor.view.dispatch(tr);
+  // Repairing anchors from server data is not an editing step.
+  editor.view.dispatch(tr.setMeta('addToHistory', false));
   return true;
 }
 

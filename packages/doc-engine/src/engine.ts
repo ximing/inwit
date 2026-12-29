@@ -407,9 +407,12 @@ export function createDocEngine(opts: { element: HTMLElement }): DocEngine {
       const serialized = JSON.stringify(doc);
       if (contentKey !== serialized) {
         contentKey = serialized;
-        editor.commands.setContent(doc as Parameters<Editor['commands']['setContent']>[0], {
-          emitUpdate: false,
-        });
+        // Loading the server document must never be undone together with the
+        // first keystroke, even within ProseMirror's history grouping window.
+        editor.chain()
+          .setMeta('addToHistory', false)
+          .setContent(doc as Parameters<Editor['commands']['setContent']>[0], { emitUpdate: false })
+          .run();
       }
       syncEntities();
     } finally {
