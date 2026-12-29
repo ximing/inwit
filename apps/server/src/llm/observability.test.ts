@@ -810,6 +810,13 @@ describe('dual-channel observability', () => {
     expect(second.instanceId).toEqual(expect.any(String));
     expect(second.instanceId?.length).toBeGreaterThan(0);
     expect(second.instanceId).not.toBe(first.instanceId);
+    // The HTTP hello can arrive before the new socket sends its pull.
+    await waitFor(
+      () =>
+        frames.some((frame) => frame.type === 'commands.pull_pending' && frame.instanceId === second.instanceId) &&
+        posted.some((entry) => entry.url === '/v1/ingest/events' && entry.body.instanceId === second.instanceId),
+      3000,
+    );
     const pulls = frames.filter((frame) => frame.type === 'commands.pull_pending');
     expect(pulls.map((frame) => frame.runtimeId)).toEqual(pulls.map(() => 'inwit-api'));
     expect(new Set(pulls.map((frame) => frame.instanceId))).toEqual(new Set([first.instanceId, second.instanceId]));

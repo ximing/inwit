@@ -60,7 +60,7 @@ vi.stubGlobal(
     if ((init?.method ?? 'GET') === 'POST' && target.endsWith('/users')) {
       return new Response(null, {
         status: 201,
-        headers: { location: `${ISSUER.replace('/realms/super-agent-test', '')}/admin/realms/super-agent-test/users/kc-new` },
+        headers: { location: `${ISSUER.replace('/realms/super-agent-test', '')}/admin/realms/super-agent-test/users/f2d74e38-7779-40ee-9397-48b0e274146a` },
       });
     }
     return new Response(null, { status: 204 });
@@ -181,7 +181,7 @@ describe('registration copies the account into Keycloak', () => {
     );
     expect(response.user.email).toBe('ada@example.com');
     expect(mem.identities).toEqual([
-      expect.objectContaining({ userId: 'id-1', issuer: ISSUER, sub: 'kc-new' }),
+      expect.objectContaining({ userId: 'id-1', issuer: ISSUER, sub: 'f2d74e38-7779-40ee-9397-48b0e274146a' }),
     ]);
     expect(box.calls.some((call) => call.startsWith('POST') && call.includes('/users'))).toBe(true);
   });

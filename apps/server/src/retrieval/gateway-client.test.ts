@@ -10,7 +10,7 @@ function jsonResponse(status: number, payload: unknown): Response {
   });
 }
 
-const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
+const fetchMock = vi.fn<typeof fetch>();
 
 beforeEach(() => {
   fetchMock.mockReset();
