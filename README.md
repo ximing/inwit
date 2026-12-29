@@ -106,26 +106,30 @@ Inwit 是 **AI First**，同时追求 **纸上学习**。打开后先看到今�
 
 在「今日」或「文档 → 新建」输入「为什么间隔练习有助于长期记忆？」时，自动模式会根据末尾的问号把「记下」变成「提问」。点一下，回答会保存在文档里。也可以拍一页书，或导入 PDF，在原句旁写批注、做卡片。
 
-到了复习时间，先看问题，想好再翻面。选「忘了」「模糊」或「想起来了」，Inwit 会据此安排下一次复习。需要上下文时，点卡片右上角的「原文」就能回去读。
+在「文档」按主题或处理状态找文章，也可以关掉摘要，只看标题。打开文章，顶部一排就能切换正文、卡片、批注和脑图。读到一半想核对某张卡，点回正文还能接着读。长文可以用目录跳到某一节，右上角的「更多」能调字号和行距。
 
 <p align="center">
-  <img src="docs/screenshots/readme/harmony-today.jpg" alt="鸿蒙今日页，快速记录、拍照和待复习入口" width="31%" />
-  <img src="docs/screenshots/readme/harmony-question.jpg" alt="复习卡正面，先回想间隔练习的原理" width="31%" />
-  <img src="docs/screenshots/readme/harmony-answer.jpg" alt="深色模式下翻面查看答案，按回想情况评分" width="31%" />
+  <img src="docs/screenshots/readme/harmony-today.jpg" alt="鸿蒙今日页，速记、待复习和最近文档" width="31%" />
+  <img src="docs/screenshots/readme/harmony-docs.jpg" alt="按状态筛选文档，标题、摘要、主题与待确认卡片" width="31%" />
+  <img src="docs/screenshots/readme/harmony-reader.jpg" alt="文章正文和章节目录入口，顶部可直接切换卡片、批注与脑图" width="31%" />
 </p>
 
-在手机、折叠屏和平板上登录同一账号，文档、卡片和复习进度与网页端共用。展开折叠屏，导航移到左侧，最近一周的复习记录与打卡日历可以并排看。
+到了复习时间，先看问题，想好再翻面。选「忘了」「模糊」或「想起来了」，Inwit 会据此安排下一次复习。需要上下文时，点卡片上的「原文」就能回去读。同一账号的文档、卡片和复习进度可在手机、折叠屏、平板和网页上接着用。
 
 <details>
-  <summary>展开查看宽屏复习页</summary>
+  <summary>展开查看翻卡评分与宽屏复习</summary>
   <p align="center">
-    <img src="docs/screenshots/readme/harmony-wide.jpg" alt="鸿蒙宽屏双栏复习概览，左侧显示复习量与预测，右侧显示打卡和薄弱卡片" width="680" />
+    <img src="docs/screenshots/readme/harmony-question.jpg" alt="复习卡正面，先回想间隔练习的原理" width="39%" />
+    <img src="docs/screenshots/readme/harmony-answer.jpg" alt="深色模式下翻面查看答案，按回想情况评分" width="39%" />
+  </p>
+  <p align="center">
+    <img src="docs/screenshots/readme/harmony-wide.jpg" alt="宽屏复习概览，复习量和预测与打卡日历、薄弱卡片并排显示" width="680" />
   </p>
 </details>
 
-两个入口共用一份速记草稿。写长文时，看到「已暂存到本机」就可以从当前设备找回这份修改。恢复的正文会在你选择「保存副本」后同步，不会覆盖另一台设备上的原文。
+「今日」和「文档 → 新建」共用一份速记草稿。写长文时，看到「已暂存到本机」就可以从当前设备找回这份修改。恢复的正文会在你选择「保存副本」后同步，不会覆盖另一台设备上的原文。
 
-**当前为开发测试版。** 截图由 ArkUI 预览器使用示例数据生成。鸿蒙版尚未在应用市场上架，真机安装需要有效的调试签名。可查看[功能对照与构建说明](apps/harmony/README.md)以及[验收结果与后续计划](apps/harmony/VALIDATION.md)。
+**当前为开发测试版。** 图中均为示例数据，阅读页由 ArkUI 预览器和本地文档引擎共同渲染。鸿蒙版尚未在应用市场上架，真机安装需要有效的调试签名。可查看[功能与构建说明](apps/harmony/README.md)、[界面设计规范](apps/harmony/DESIGN.md)和[验收记录](apps/harmony/VALIDATION.md)。
 
 ---
 
