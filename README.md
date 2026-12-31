@@ -4,17 +4,19 @@
 
 <h1 align="center">Inwit</h1>
 
-<p align="center"><strong>只管往里扔。它替你消化，并催你复习。</strong></p>
+<p align="center"><strong>合上书，还能说清刚读到的那句话吗？</strong></p>
 
 <p align="center">
-  <strong>AI First</strong> 的学习伴侣：收集（资料）→ 消化（卡片）→ 复盘（复习）。<br />
-  你负责扔进去；Agent 负责切卡、出题、排每日队列、维护知识地图。
+  在原文上划一句，做成能回到出处的复习卡。<br />
+  到期时先回想，翻面后再评分。需要补读时，点一下就能回到当初那一段。
 </p>
 
 <p align="center">
-  <a href="https://inwit.aimo.plus">inwit.aimo.plus</a>
+  <a href="https://inwit.aimo.plus/"><strong>打开网页版</strong></a>
   ·
-  <a href="https://www.ximing.ren/works/inwit/">作品介绍</a>
+  <a href="https://github.com/ximing/inwit/releases/latest">Android 和桌面版</a>
+  ·
+  <a href="https://ximing.ren/works/inwit/">从阅读到复习的图集</a>
   ·
   <a href="#产品理念">理念</a>
   ·
